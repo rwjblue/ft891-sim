@@ -343,21 +343,29 @@ impl Fram {
     /// and idle SPI lines.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            data: crate::alloc_byte_array(0xff),
-            status_reg: 0x0c,
-            state: FramState::Idle,
-            prev_cs: true,
-            prev_sck: true,
-            miso: 1,
-            shift_in: 0,
-            shift_out: 0,
-            bit_cnt: 0,
-            addr: 0,
-            read_count: 0,
-            write_count: 0,
-            #[cfg(feature = "observer")]
-            obs: FramObsState::default(),
+        let mut fram = Self::new_zeroed();
+        fram.init_in_place();
+        fram
+    }
+
+    /// Re-initialize FRAM in place to erased `0xff` storage, `BP1=1`/`BP0=1`/`WEL=0`,
+    /// and idle SPI lines without reallocating the backing 32 KiB buffer.
+    pub fn init_in_place(&mut self) {
+        self.data.fill(0xff);
+        self.status_reg = 0x0c;
+        self.state = FramState::Idle;
+        self.prev_cs = true;
+        self.prev_sck = true;
+        self.miso = 1;
+        self.shift_in = 0;
+        self.shift_out = 0;
+        self.bit_cnt = 0;
+        self.addr = 0;
+        self.read_count = 0;
+        self.write_count = 0;
+        #[cfg(feature = "observer")]
+        {
+            self.obs = FramObsState::default();
         }
     }
 

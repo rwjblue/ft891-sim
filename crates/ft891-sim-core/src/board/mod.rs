@@ -17,7 +17,9 @@ mod tests;
 use alloc::boxed::Box;
 
 use crate::c674x::C674xStatus;
-use crate::dsp_board::{DSP_ADDR_ENTRY, DSP_CPU_HZ, DSP_MAX_GUARD_PCS, DspBoard};
+use crate::dsp_board::{
+    C674xAotHook, DSP_ADDR_ENTRY, DSP_CPU_HZ, DSP_L2_SIZE, DSP_MAX_GUARD_PCS, DspBoard,
+};
 use crate::dsp_mock::DspMock;
 use crate::fram::{FRAM_PIN_CS, FRAM_PIN_MISO, FRAM_PIN_SCK, Fram};
 #[cfg(feature = "observer")]
@@ -1776,7 +1778,7 @@ impl Board {
         self.panel_mcu.is_panel = true;
         self.panel_mcu.tpu_phase = 0;
 
-        self.fram = Fram::new();
+        self.fram.init_in_place();
         self.fram.seed_power_on();
         self.dsp_mock = DspMock::new();
         self.dsp = None;
@@ -1885,6 +1887,30 @@ impl Board {
         self.dsp_sync_slices = 0;
         self.dsp_target_cycles = 0;
         self.dsp.take()
+    }
+
+    /// Finalizes a decoded DSP L2 binary already written into the attached [`DspBoard`]'s
+    /// L2 RAM (zeroing `[len..256 KiB)`, invalidating the packet cache, and resetting the DSP).
+    ///
+    /// If `entry_pc == 0`, defaults to [`DSP_ADDR_ENTRY`] (`0x1181_6f00`).
+    /// Returns `false` if no DSP is attached or `len == 0 || len > DSP_L2_SIZE`.
+    pub fn load_dsp_l2_in_place(&mut self, len: usize, entry_pc: u32) -> bool {
+        if len == 0 || len > DSP_L2_SIZE {
+            return false;
+        }
+        let Some(dsp) = self.dsp.as_deref_mut() else {
+            return false;
+        };
+        dsp.state.l2_ram[len..].fill(0);
+        dsp.cpu.cache_invalidate();
+        self.dsp_entry_pc = if entry_pc != 0 {
+            entry_pc
+        } else {
+            DSP_ADDR_ENTRY
+        };
+        self.dsp_in_reset = false;
+        self.dsp_reset_attached();
+        true
     }
 
     /// Loads a decoded DSP L2 binary (up to 256 KiB) into the attached [`DspBoard`].
@@ -2220,7 +2246,12 @@ impl Board {
         }
     }
 
-    fn step_dsp_slice(&mut self, s: u32, slices: u32) -> Result<(), BoardFault> {
+    fn step_dsp_slice<'o>(
+        &mut self,
+        s: u32,
+        slices: u32,
+        dsp_aot: Option<&mut (dyn C674xAotHook + 'o)>,
+    ) -> Result<(), BoardFault> {
         if self.dsp_in_reset {
             return Ok(());
         }
@@ -2265,7 +2296,7 @@ impl Board {
         self.dsp_target_cycles += dsp_slice;
         if need_sync && dsp.cpu.cycle < self.dsp_target_cycles {
             let delta = self.dsp_target_cycles - dsp.cpu.cycle;
-            let dsp_st = dsp.step_cycles(delta);
+            let dsp_st = dsp.step_cycles_with_aot(delta, dsp_aot);
             if dsp_st != C674xStatus::Ok && dsp_st != C674xStatus::Idle {
                 return Err(BoardFault::DspFault { status: dsp_st });
             }
@@ -2285,6 +2316,16 @@ impl Board {
 
     /// Advances the dual-MCU simulation by `ms` virtual milliseconds.
     pub fn step_ms(&mut self, ms: u32) -> Result<(), BoardFault> {
+        self.step_ms_with_dsp_aot(ms, None)
+    }
+
+    /// Advances the dual-MCU simulation by `ms` virtual milliseconds with an optional
+    /// Tier-3 AOT/JIT hook for the attached `TMS320C6746` DSP.
+    pub fn step_ms_with_dsp_aot<'o>(
+        &mut self,
+        ms: u32,
+        mut dsp_aot: Option<&mut (dyn C674xAotHook + 'o)>,
+    ) -> Result<(), BoardFault> {
         let base_slices = if self.slices_per_ms != 0 {
             self.slices_per_ms
         } else {
@@ -2345,7 +2386,7 @@ impl Board {
                 }
 
                 {
-                    let (cpu, mut mbus) = self.split_main();
+                    let (cpu, mut mbus) = self.split_main_with_dsp_aot(dsp_aot.as_deref_mut());
                     let _ = cpu.run(&mut mbus, u64::from(m_slice));
                 }
                 {
@@ -2355,7 +2396,7 @@ impl Board {
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
                 }
-                self.step_dsp_slice(s, slices)?;
+                self.step_dsp_slice(s, slices, dsp_aot.as_deref_mut())?;
 
                 self.pump_wires();
                 self.service_main_scis(s);
@@ -2480,7 +2521,7 @@ impl Board {
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
                 }
-                self.step_dsp_slice(s, slices)?;
+                self.step_dsp_slice(s, slices, None)?;
 
                 self.pump_wires();
                 self.service_main_scis_observed(
@@ -3457,7 +3498,14 @@ impl Board {
 
     // --- Internal split-borrow bus constructors ---
 
-    fn split_main(&mut self) -> (&mut H8sxCpu, MainBus<'_, '_, '_>) {
+    fn split_main(&mut self) -> (&mut H8sxCpu, MainBus<'_, '_, '_, '_, '_>) {
+        self.split_main_with_dsp_aot(None)
+    }
+
+    fn split_main_with_dsp_aot<'a, 'h, 'ah>(
+        &'a mut self,
+        dsp_aot: Option<&'h mut (dyn C674xAotHook + 'ah)>,
+    ) -> (&'a mut H8sxCpu, MainBus<'a, 'a, 'a, 'h, 'ah>) {
         (
             &mut self.main_cpu,
             MainBus {
@@ -3486,6 +3534,7 @@ impl Board {
                 sim_ms: self.sim_ms,
                 fast_bus_enabled: self.fast_bus_enabled,
                 dsp: self.dsp.as_deref_mut(),
+                dsp_aot,
                 dsp_entry_pc: self.dsp_entry_pc,
                 dsp_in_reset: &mut self.dsp_in_reset,
                 dsp_f0_pending: &mut self.dsp_f0_pending,
@@ -3504,7 +3553,7 @@ impl Board {
     fn split_main_observed<'a, 'f, 'o>(
         &'a mut self,
         fram_sink: Option<&'f mut (dyn FnMut(FramObsEvent) + 'o)>,
-    ) -> (&'a mut H8sxCpu, MainBus<'a, 'f, 'o>) {
+    ) -> (&'a mut H8sxCpu, MainBus<'a, 'f, 'o, 'a, 'a>) {
         (
             &mut self.main_cpu,
             MainBus {
@@ -3533,6 +3582,7 @@ impl Board {
                 sim_ms: self.sim_ms,
                 fast_bus_enabled: self.fast_bus_enabled,
                 dsp: self.dsp.as_deref_mut(),
+                dsp_aot: None,
                 dsp_entry_pc: self.dsp_entry_pc,
                 dsp_in_reset: &mut self.dsp_in_reset,
                 dsp_f0_pending: &mut self.dsp_f0_pending,
@@ -3610,7 +3660,7 @@ fn dsp_reset_attached_parts(
 }
 
 #[allow(clippy::struct_excessive_bools)]
-struct MainBus<'a, 'f, 'o> {
+struct MainBus<'a, 'f, 'o, 'h, 'ah> {
     mcu: &'a mut McuState,
     fram: &'a mut Fram,
     sci5: &'a mut Sci,
@@ -3636,6 +3686,7 @@ struct MainBus<'a, 'f, 'o> {
     sim_ms: u64,
     fast_bus_enabled: bool,
     dsp: Option<&'a mut DspBoard>,
+    dsp_aot: Option<&'h mut (dyn C674xAotHook + 'ah)>,
     dsp_entry_pc: u32,
     dsp_in_reset: &'a mut bool,
     dsp_f0_pending: &'a mut u8,
@@ -3648,7 +3699,7 @@ struct MainBus<'a, 'f, 'o> {
     _marker: core::marker::PhantomData<(&'f (), &'o ())>,
 }
 
-impl MainBus<'_, '_, '_> {
+impl MainBus<'_, '_, '_, '_, '_> {
     fn sci_by_idx(&self, idx: u32) -> &Sci {
         match idx {
             0 => self.sci5,
@@ -3780,7 +3831,8 @@ impl MainBus<'_, '_, '_> {
                         if prev_drst && !next_drst {
                             if dsp.cpu.cycle < *self.dsp_target_cycles {
                                 let delta = *self.dsp_target_cycles - dsp.cpu.cycle;
-                                let _ = dsp.step_cycles(delta);
+                                let _ =
+                                    dsp.step_cycles_with_aot(delta, self.dsp_aot.as_deref_mut());
                             }
                             *self.dsp_in_reset = true;
                             *self.dsp_sync_slices = 0;
@@ -3830,7 +3882,7 @@ impl MainBus<'_, '_, '_> {
     }
 }
 
-impl H8sxBus for MainBus<'_, '_, '_> {
+impl H8sxBus for MainBus<'_, '_, '_, '_, '_> {
     fn read8(&mut self, addr: u32) -> u8 {
         let addr = addr & ADDR_MASK;
         if (addr as usize) < FLASH_SIZE {
