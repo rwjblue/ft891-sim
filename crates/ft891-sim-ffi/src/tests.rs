@@ -259,10 +259,10 @@ fn lifecycle_status_cat_lcd_fram_dsp_and_null_guards() {
     let sim = SimGuard::new();
     let h = sim.as_ptr();
 
-    // Exercise Phase 3 stubs & configuration setters.
+    // Exercise Tri-MCU DSP loaders, options, audio PCM setters, and detach.
     assert_eq!(
         ft891_sim_load_dsp_bin(h, main_img.as_ptr(), 16, 0x1180_0000),
-        0
+        1
     );
     assert_eq!(ft891_sim_load_dsp_dat(h, main_img.as_ptr(), 16), 0);
     ft891_sim_set_dsp_options(h, 0, 1, 1);
@@ -275,6 +275,9 @@ fn lifecycle_status_cat_lcd_fram_dsp_and_null_guards() {
         0
     );
     ft891_sim_detach_dsp(h);
+    ft891_sim_set_dsp_options(h, 1, 0, 0);
+    assert_eq!(ft891_sim_set_dsp_audio_rx_pcm(h, ptr::null(), 0), 1);
+    ft891_sim_set_dsp_audio_tx_capture(h, 0);
 
     ft891_sim_load_main(h, main_img.as_ptr(), main_img.len());
     ft891_sim_load_panel(h, panel_img.as_ptr(), panel_img.len());
@@ -978,4 +981,86 @@ fn observer_checkpoint_provenance_flash_equality_ram_edit_and_retention() {
     assert!(evs[..n].iter().all(|e| e.epoch == 3));
     assert_eq!(evs[0].addr, 0x00ff_3000);
     assert_eq!(evs[1].addr, 0x00ff_3001);
+}
+
+#[test]
+fn tri_mcu_ffi_dsp_load_audio_dvs_nor_and_snapshot_rejection() {
+    use ft891_sim_core::dsp_board::DSP_L2_BASE;
+
+    let idle = idle_flash();
+    let sim = SimGuard::new();
+    let h = sim.as_ptr();
+    ft891_sim_load_main(h, idle.as_ptr(), idle.len());
+    ft891_sim_load_panel(h, idle.as_ptr(), idle.len());
+    ft891_sim_reset(h);
+
+    // Capture a valid dual-MCU snapshot first.
+    let sz = ft891_sim_state_size();
+    let mut dual_snap = vec![0u8; sz];
+    assert_eq!(ft891_sim_snapshot(h, dual_snap.as_mut_ptr(), sz), sz);
+
+    // Build a valid .dat with a tiny NOP + IDLE loop at 0x1180_0400.
+    let entry = DSP_L2_BASE + 0x400;
+    let mut body = Vec::new();
+    body.extend_from_slice(&entry.to_le_bytes());
+    body.extend_from_slice(&8u32.to_le_bytes());
+    body.extend_from_slice(&entry.to_le_bytes());
+    body.extend_from_slice(&0x0000_0000u32.to_le_bytes()); // NOP 1
+    body.extend_from_slice(&0x0001_e000u32.to_le_bytes()); // IDLE
+    body.extend_from_slice(&0u32.to_le_bytes());
+    let total_len = (8 + body.len()) as u32;
+    let sum: u32 = body
+        .iter()
+        .fold(0u32, |acc, &x| acc.wrapping_add(u32::from(x)));
+    let mut dat = Vec::new();
+    dat.extend_from_slice(&total_len.to_le_bytes());
+    dat.extend_from_slice(&sum.to_le_bytes());
+    dat.extend_from_slice(&body);
+
+    assert_eq!(ft891_sim_load_dsp_dat(h, dat.as_ptr(), dat.len()), 1);
+    assert_eq!(ft891_sim_read_dsp_l2(h, entry + 4), 0x00);
+    assert_eq!(ft891_sim_read_dsp_l2(h, entry + 5), 0xe0);
+
+    let mut rt = Ft891SimDspRtStatus::default();
+    ft891_sim_get_dsp_rt_status(h, &raw mut rt);
+    assert_eq!(rt.attached, 1);
+    assert_eq!(rt.pc, entry);
+    assert_eq!(rt.dvs_flash_guard, 1);
+
+    // Snapshot & restore MUST be rejected while DSP is attached.
+    let mut snap_out = vec![0u8; sz];
+    assert_eq!(ft891_sim_snapshot(h, snap_out.as_mut_ptr(), sz), 0);
+    assert_eq!(ft891_sim_restore(h, dual_snap.as_ptr(), sz), -1);
+
+    // Enable DVS NOR backing and verify erased 0xFF reads over FFI.
+    ft891_sim_set_dsp_options(h, 0, 1, 1);
+    ft891_sim_get_dsp_rt_status(h, &raw mut rt);
+    assert_eq!(rt.dvs_flash_guard, 0);
+    let mut nor = [0u8; 4];
+    assert_eq!(
+        ft891_sim_read_dsp_dvs_nor(h, 0x6018_0000, nor.as_mut_ptr(), nor.len()),
+        4
+    );
+    assert_eq!(nor, [0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(
+        ft891_sim_read_dsp_dvs_nor(h, 0x6000_0000, nor.as_mut_ptr(), nor.len()),
+        0
+    );
+
+    // Detach DSP returns cleanly to dual-MCU mode and allows snapshot/restore again.
+    ft891_sim_detach_dsp(h);
+    ft891_sim_get_dsp_rt_status(h, &raw mut rt);
+    assert_eq!(rt.attached, 0);
+    assert_eq!(ft891_sim_snapshot(h, snap_out.as_mut_ptr(), sz), sz);
+    assert_eq!(ft891_sim_restore(h, dual_snap.as_ptr(), sz), 0);
+
+    // Invalid .dat load when detached must preserve dual-MCU mode and snapshots.
+    let bad_dat = [0xdeu8, 0xad, 0xbe, 0xef];
+    assert_eq!(
+        ft891_sim_load_dsp_dat(h, bad_dat.as_ptr(), bad_dat.len()),
+        0
+    );
+    ft891_sim_get_dsp_rt_status(h, &raw mut rt);
+    assert_eq!(rt.attached, 0);
+    assert_eq!(ft891_sim_snapshot(h, snap_out.as_mut_ptr(), sz), sz);
 }

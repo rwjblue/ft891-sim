@@ -14,8 +14,10 @@ use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::c_int;
 use std::slice;
+use std::sync::{Arc, Mutex};
 
 use ft891_sim_core::board::{Board, FLASH_SIZE, LCD_FB_SIZE, RAM_SIZE};
+use ft891_sim_core::dsp_board::{DSP_L2_SIZE, DspAudioHandler, DspBoard};
 use ft891_sim_core::dsp_mock::{DSP_LOG_SIZE, DspCmdEntry};
 use ft891_sim_core::fram::{FRAM_SIZE, FramObsEvent};
 use ft891_sim_core::h8sx::{
@@ -60,10 +62,55 @@ fn hash_range(buf: &[u8], skip_off: usize, skip_len: usize) -> Hash128 {
 
 #[derive(Default)]
 struct DspPcmConfig {
+    rx_active: bool,
     rx_pairs: Vec<i32>,
     rx_pos: usize,
     tx_pairs: Vec<i32>,
     tx_capture_enabled: bool,
+}
+
+#[inline]
+fn clamp_s24(v: i32) -> i32 {
+    v.clamp(-8_388_608, 8_388_607)
+}
+
+struct FfiDspAudioHandler {
+    pcm: Arc<Mutex<DspPcmConfig>>,
+}
+
+impl DspAudioHandler for FfiDspAudioHandler {
+    fn has_rx(&self) -> bool {
+        self.pcm.lock().is_ok_and(|g| g.rx_active)
+    }
+
+    fn read_rx_frame(&mut self) -> (i32, i32) {
+        let Ok(mut guard) = self.pcm.lock() else {
+            return (0, 0);
+        };
+        let frame_count = guard.rx_pairs.len() / 2;
+        if guard.rx_active && guard.rx_pos < frame_count {
+            let idx = guard.rx_pos;
+            guard.rx_pos += 1;
+            (guard.rx_pairs[idx * 2], guard.rx_pairs[idx * 2 + 1])
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn has_tx(&self) -> bool {
+        self.pcm.lock().is_ok_and(|g| g.tx_capture_enabled)
+    }
+
+    fn write_tx_frame(&mut self, slot0: i32, slot1: i32) {
+        let Ok(mut guard) = self.pcm.lock() else {
+            return;
+        };
+        if !guard.tx_capture_enabled {
+            return;
+        }
+        guard.tx_pairs.push(clamp_s24(slot0));
+        guard.tx_pairs.push(clamp_s24(slot1));
+    }
 }
 
 #[derive(Default)]
@@ -151,11 +198,12 @@ impl ObsBuffer {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Ft891Sim {
     board: Box<Board>,
-    // Phase 3 Tri-MCU DSP configuration placeholders (stored cleanly; DSP attachment lands in Phase 3).
+    // Lazily allocated / stashed Tri-MCU C6746 DSP board and runtime options.
+    dsp_stash: Option<Box<DspBoard>>,
     dsp_no_aot: bool,
     dsp_allow_dvs_flash: bool,
     dsp_fail_on_overrun: bool,
-    dsp_pcm: DspPcmConfig,
+    dsp_pcm: Arc<Mutex<DspPcmConfig>>,
     // Execution & native dual-MCU/FRAM observer state.
     has_executed: bool,
     obs_enabled: bool,
@@ -173,10 +221,11 @@ impl Ft891Sim {
     fn new() -> Self {
         Self {
             board: Board::new_boxed(),
+            dsp_stash: None,
             dsp_no_aot: false,
             dsp_allow_dvs_flash: false,
             dsp_fail_on_overrun: false,
-            dsp_pcm: DspPcmConfig::default(),
+            dsp_pcm: Arc::new(Mutex::new(DspPcmConfig::default())),
             has_executed: false,
             obs_enabled: false,
             obs_fram_enabled: false,
@@ -188,6 +237,63 @@ impl Ft891Sim {
             panel_obs: None,
             obs_buf: ObsBuffer::default(),
         }
+    }
+
+    fn ensure_dsp_attached(&mut self) {
+        if self.board.dsp.is_none() {
+            let dsp = self.dsp_stash.take().unwrap_or_else(DspBoard::new_boxed);
+            self.board.attach_dsp(dsp);
+        }
+    }
+
+    fn sync_dsp_dvs_nor(&mut self) {
+        let Some(dsp) = self.board.dsp.as_deref_mut() else {
+            return;
+        };
+        dsp.set_dvs_flash_guard(!self.dsp_allow_dvs_flash);
+        if self.dsp_allow_dvs_flash {
+            dsp.ensure_dvs_nor_erased();
+            dsp.set_dvs_cfi(true);
+        } else {
+            dsp.set_dvs_cfi(false);
+        }
+    }
+
+    fn sync_dsp_audio_handler(&mut self) {
+        let Some(dsp) = self.board.dsp.as_deref_mut() else {
+            return;
+        };
+        let need_handler = self
+            .dsp_pcm
+            .lock()
+            .is_ok_and(|g| g.rx_active || g.tx_capture_enabled);
+        if need_handler {
+            dsp.set_audio_handler(Some(Box::new(FfiDspAudioHandler {
+                pcm: Arc::clone(&self.dsp_pcm),
+            })));
+        } else {
+            dsp.set_audio_handler(None);
+        }
+    }
+
+    fn refresh_dsp_config(&mut self) {
+        if self.board.dsp.is_none() {
+            return;
+        }
+        self.sync_dsp_dvs_nor();
+        self.sync_dsp_audio_handler();
+    }
+
+    fn dsp_overrun_faulted(&self) -> bool {
+        if !self.dsp_fail_on_overrun {
+            return false;
+        }
+        if let Some(d) = self.board.dsp.as_deref() {
+            return d.state.audio_frame_overruns > 0
+                || d.state.profile.int5_overruns > 0
+                || d.state.profile.frame4ms_overruns > 0;
+        }
+        false
     }
 
     fn disable_observer(&mut self) {
@@ -264,32 +370,81 @@ pub extern "C" fn ft891_sim_load_panel(sim: *mut Ft891Sim, buf: *const u8, len: 
     sim.board.load_panel_flash(data);
 }
 
-/// Load a raw C6746 DSP binary image (Phase 3 Tri-MCU stub; returns `0` in Phase 2).
+/// Load a decoded raw C6746 DSP L2 binary image (up to 256 KiB) and attach Tri-MCU DSP mode.
+///
+/// If `entry_pc == 0`, defaults to `0x1181_6f00` (`DSP_ADDR_ENTRY`). Returns `1` on success, `0` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_load_dsp_bin(
-    _sim: *mut Ft891Sim,
-    _buf: *const u8,
-    _len: usize,
-    _entry_pc: u32,
+    sim: *mut Ft891Sim,
+    buf: *const u8,
+    len: usize,
+    entry_pc: u32,
 ) -> c_int {
-    0
+    // SAFETY: Caller provides a valid mutable handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_mut() }) else {
+        return 0;
+    };
+    if buf.is_null() || len == 0 {
+        return 0;
+    }
+    let was_attached = sim.board.dsp.is_some();
+    sim.ensure_dsp_attached();
+    let n = len.min(DSP_L2_SIZE);
+    // SAFETY: Caller guarantees `buf` is valid for at least `len` bytes.
+    let data = unsafe { slice::from_raw_parts(buf, n) };
+    if !sim.board.load_dsp_bin(data, entry_pc) {
+        if !was_attached {
+            if let Some(dsp) = sim.board.detach_dsp() {
+                sim.dsp_stash = Some(dsp);
+            }
+        }
+        return 0;
+    }
+    sim.refresh_dsp_config();
+    1
 }
 
-/// Load a decoded C6746 DSP `.dat` image (Phase 3 Tri-MCU stub; returns `0` in Phase 2).
+/// Decode and load a TI C674x boot-table (`.dat`) image and attach Tri-MCU DSP mode.
+///
+/// Returns `1` on success, `0` if invalid or corrupt.
 #[unsafe(no_mangle)]
-pub extern "C" fn ft891_sim_load_dsp_dat(
-    _sim: *mut Ft891Sim,
-    _dat: *const u8,
-    _len: usize,
-) -> c_int {
-    0
+pub extern "C" fn ft891_sim_load_dsp_dat(sim: *mut Ft891Sim, dat: *const u8, len: usize) -> c_int {
+    // SAFETY: Caller provides a valid mutable handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_mut() }) else {
+        return 0;
+    };
+    if dat.is_null() || len == 0 {
+        return 0;
+    }
+    let was_attached = sim.board.dsp.is_some();
+    sim.ensure_dsp_attached();
+    // SAFETY: Caller guarantees `dat` is valid for at least `len` bytes.
+    let data = unsafe { slice::from_raw_parts(dat, len) };
+    if !sim.board.load_dsp_dat(data) {
+        if !was_attached {
+            if let Some(dsp) = sim.board.detach_dsp() {
+                sim.dsp_stash = Some(dsp);
+            }
+        }
+        return 0;
+    }
+    sim.refresh_dsp_config();
+    1
 }
 
-/// Detach any attached C6746 DSP board (Phase 3 Tri-MCU no-op in Phase 2).
+/// Detach any attached C6746 DSP board, returning cleanly to dual-MCU `dsp_mock` mode.
 #[unsafe(no_mangle)]
-pub extern "C" fn ft891_sim_detach_dsp(_sim: *mut Ft891Sim) {}
+pub extern "C" fn ft891_sim_detach_dsp(sim: *mut Ft891Sim) {
+    // SAFETY: Caller provides a valid mutable handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_mut() }) else {
+        return;
+    };
+    if let Some(dsp) = sim.board.detach_dsp() {
+        sim.dsp_stash = Some(dsp);
+    }
+}
 
-/// Configure Tri-MCU C6746 DSP runtime options (stored cleanly for Phase 3).
+/// Configure Tri-MCU C6746 DSP runtime options (AOT toggle, DVS flash guard opt-out, overrun fail-closed).
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_set_dsp_options(
     sim: *mut Ft891Sim,
@@ -304,9 +459,12 @@ pub extern "C" fn ft891_sim_set_dsp_options(
     sim.dsp_no_aot = enable_aot == 0;
     sim.dsp_allow_dvs_flash = allow_dvs_flash != 0;
     sim.dsp_fail_on_overrun = fail_on_overrun != 0;
+    if sim.board.dsp.is_some() {
+        sim.sync_dsp_dvs_nor();
+    }
 }
 
-/// Provide interleaved 96 kHz RX PCM pairs for Tri-MCU DSP audio injection (stored cleanly for Phase 3).
+/// Provide interleaved 96 kHz RX PCM pairs for Tri-MCU DSP audio injection.
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_set_dsp_audio_rx_pcm(
     sim: *mut Ft891Sim,
@@ -317,36 +475,47 @@ pub extern "C" fn ft891_sim_set_dsp_audio_rx_pcm(
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return 0;
     };
-    sim.dsp_pcm.rx_pairs.clear();
-    sim.dsp_pcm.rx_pos = 0;
-    if !interleaved_pairs.is_null() && frame_count > 0 {
-        let Some(sample_count) = frame_count.checked_mul(2) else {
+    {
+        let Ok(mut pcm) = sim.dsp_pcm.lock() else {
             return 0;
         };
-        if sample_count > isize::MAX as usize / size_of::<i32>() {
-            return 0;
+        pcm.rx_pairs.clear();
+        pcm.rx_pos = 0;
+        pcm.rx_active = false;
+        if !interleaved_pairs.is_null() && frame_count > 0 {
+            let Some(sample_count) = frame_count.checked_mul(2) else {
+                return 0;
+            };
+            if sample_count > isize::MAX as usize / size_of::<i32>() {
+                return 0;
+            }
+            // SAFETY: Caller guarantees `interleaved_pairs` holds `frame_count * 2` `i32` elements.
+            let pairs = unsafe { slice::from_raw_parts(interleaved_pairs, sample_count) };
+            pcm.rx_pairs.extend_from_slice(pairs);
+            pcm.rx_active = true;
         }
-        // SAFETY: Caller guarantees `interleaved_pairs` holds `frame_count * 2` `i32` elements.
-        let pairs = unsafe { slice::from_raw_parts(interleaved_pairs, sample_count) };
-        sim.dsp_pcm.rx_pairs.extend_from_slice(pairs);
     }
+    sim.sync_dsp_audio_handler();
     1
 }
 
-/// Enable or disable Tri-MCU DSP TX PCM capture (stored cleanly for Phase 3).
+/// Enable or disable Tri-MCU DSP TX PCM capture.
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_set_dsp_audio_tx_capture(sim: *mut Ft891Sim, enable: c_int) {
     // SAFETY: Caller provides a valid mutable handle (or null, checked below).
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return;
     };
-    sim.dsp_pcm.tx_capture_enabled = enable != 0;
-    if !sim.dsp_pcm.tx_capture_enabled {
-        sim.dsp_pcm.tx_pairs.clear();
+    if let Ok(mut pcm) = sim.dsp_pcm.lock() {
+        pcm.tx_capture_enabled = enable != 0;
+        if !pcm.tx_capture_enabled {
+            pcm.tx_pairs.clear();
+        }
     }
+    sim.sync_dsp_audio_handler();
 }
 
-/// Drain captured Tri-MCU DSP TX PCM pairs (`0` in Phase 2 when no DSP is attached).
+/// Drain captured Tri-MCU DSP TX PCM pairs (`out_pairs == NULL` or `max_frames == 0` queries count).
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_drain_dsp_audio_tx_pcm(
     sim: *mut Ft891Sim,
@@ -357,7 +526,10 @@ pub extern "C" fn ft891_sim_drain_dsp_audio_tx_pcm(
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return 0;
     };
-    let available = sim.dsp_pcm.tx_pairs.len() / 2;
+    let Ok(mut pcm) = sim.dsp_pcm.lock() else {
+        return 0;
+    };
+    let available = pcm.tx_pairs.len() / 2;
     if available == 0 {
         return 0;
     }
@@ -368,8 +540,8 @@ pub extern "C" fn ft891_sim_drain_dsp_audio_tx_pcm(
     let sample_count = n * 2;
     // SAFETY: Caller guarantees `out_pairs` has room for at least `max_frames * 2` `i32`s.
     let dst = unsafe { slice::from_raw_parts_mut(out_pairs, sample_count) };
-    dst.copy_from_slice(&sim.dsp_pcm.tx_pairs[..sample_count]);
-    sim.dsp_pcm.tx_pairs.drain(..sample_count);
+    dst.copy_from_slice(&pcm.tx_pairs[..sample_count]);
+    pcm.tx_pairs.drain(..sample_count);
     n
 }
 
@@ -442,11 +614,14 @@ pub extern "C" fn ft891_sim_step_ms(sim: *mut Ft891Sim, ms: u32) -> c_int {
                 return FT891_SIM_STEP_FAULT;
             }
         }
+        if sim.dsp_overrun_faulted() {
+            return FT891_SIM_STEP_FAULT;
+        }
         if sim.obs_buf.overflow {
             return FT891_SIM_STEP_OBS_ERROR;
         }
         FT891_SIM_STEP_OK
-    } else if sim.board.step_ms(ms).is_err() {
+    } else if sim.board.step_ms(ms).is_err() || sim.dsp_overrun_faulted() {
         FT891_SIM_STEP_FAULT
     } else {
         FT891_SIM_STEP_OK
@@ -756,21 +931,37 @@ pub extern "C" fn ft891_sim_read_panel_ram(sim: *const Ft891Sim, addr: u32) -> u
     sim.board.read_panel_ram(addr)
 }
 
-/// Read one byte from C6746 DSP L2 RAM (Phase 3 Tri-MCU stub; returns `0` in Phase 2).
+/// Read one byte from attached C6746 DSP L2 RAM (`0x1180_0000..0x1184_0000`), or `0`.
 #[unsafe(no_mangle)]
-pub extern "C" fn ft891_sim_read_dsp_l2(_sim: *const Ft891Sim, _addr: u32) -> u8 {
-    0
+pub extern "C" fn ft891_sim_read_dsp_l2(sim: *const Ft891Sim, addr: u32) -> u8 {
+    // SAFETY: Caller provides a valid handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_ref() }) else {
+        return 0;
+    };
+    sim.board.read_dsp_l2(addr)
 }
 
-/// Read bytes from C6746 DSP DVS NOR backing (Phase 3 Tri-MCU stub; returns `0` in Phase 2).
+/// Read up to `len` bytes from attached C6746 DSP DVS NOR backing (`0x6018_0000..0x6040_0000`).
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_read_dsp_dvs_nor(
-    _sim: *const Ft891Sim,
-    _addr: u32,
-    _out: *mut u8,
-    _len: usize,
+    sim: *const Ft891Sim,
+    addr: u32,
+    out: *mut u8,
+    len: usize,
 ) -> usize {
-    0
+    // SAFETY: Caller provides a valid handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_ref() }) else {
+        return 0;
+    };
+    let Some(dsp) = sim.board.dsp.as_deref() else {
+        return 0;
+    };
+    if out.is_null() || len == 0 {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `out` is writable for at least `len` bytes.
+    let dst = unsafe { slice::from_raw_parts_mut(out, len) };
+    dsp.read_dvs_nor(addr, dst)
 }
 
 /// Read raw `MAIN` I/O backing byte (`io` or `io_ext`), or `0` outside those arrays.
@@ -875,17 +1066,65 @@ pub extern "C" fn ft891_sim_get_dsp_summary(sim: *const Ft891Sim, out: *mut Ft89
     };
 }
 
-/// Populate `out` with C6746 DSP runtime telemetry (zeroed with `attached = 0` in Phase 2).
+/// Populate `out` with real C6746 DSP runtime, profiler, and DVS guard telemetry.
 #[unsafe(no_mangle)]
-pub extern "C" fn ft891_sim_get_dsp_rt_status(
-    _sim: *const Ft891Sim,
-    out: *mut Ft891SimDspRtStatus,
-) {
-    // SAFETY: Caller provides a valid pointer (or null, checked below).
+pub extern "C" fn ft891_sim_get_dsp_rt_status(sim: *const Ft891Sim, out: *mut Ft891SimDspRtStatus) {
+    // SAFETY: Caller provides valid pointers (or null, checked below).
     let Some(out) = (unsafe { out.as_mut() }) else {
         return;
     };
     *out = Ft891SimDspRtStatus::default();
+    // SAFETY: Caller provides a valid handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_ref() }) else {
+        return;
+    };
+    let Some(d) = sim.board.dsp.as_deref() else {
+        return;
+    };
+    *out = Ft891SimDspRtStatus {
+        attached: 1,
+        in_reset: u8::from(sim.board.dsp_in_reset),
+        cpu_status: d.cpu.status,
+        reached_main: u8::from(d.state.reached_main),
+        aot_active: u8::from(d.cpu.aot_active != 0),
+        aot_cache_hit: 0,
+        dvs_flash_guard: u8::from(d.state.dvs_flash_guard),
+        dvs_guard_trip: d.state.dvs_guard_trip as u8,
+        pc: d.cpu.pc,
+        fault_pc: d.cpu.fault_pc,
+        fault_addr: d.cpu.fault_addr,
+        dvs_guard_pc: d.state.dvs_guard_pc,
+        dvs_guard_addr: d.state.dvs_guard_addr,
+        _pad0: 0,
+        total_cycles: d.cpu.cycle,
+        active_cycles: d.cpu.active_cycles,
+        idle_cycles: d.cpu.idle_cycles,
+        megpd_sleep_cycles: d.state.megpd_sleep_cycles,
+        packets_executed: d.cpu.packets_executed,
+        int5_frames: d.state.int5_frames,
+        audio_frames_published: d.state.audio_frames_published,
+        audio_frames_consumed: d.state.audio_frames_consumed,
+        audio_frame_overruns: d.state.audio_frame_overruns,
+        emifa_writes: d.state.emifa_writes,
+        emifa_sbl_faults: d.state.emifa_sbl_faults,
+        uart_rx_count: d.state.uart_rx_count,
+        uart_tx_count: d.state.uart_tx_count,
+        spi1_transfers: d.state.spi1_transfers,
+        int5_count: d.state.profile.int5_count,
+        int5_cycles_min: d.state.profile.int5_cycles_min,
+        int5_cycles_max: d.state.profile.int5_cycles_max,
+        int5_cycles_sum: d.state.profile.int5_cycles_sum,
+        int5_overruns: d.state.profile.int5_overruns,
+        frame4ms_count: d.state.profile.frame4ms_count,
+        frame4ms_active_min: d.state.profile.frame4ms_active_min,
+        frame4ms_active_max: d.state.profile.frame4ms_active_max,
+        frame4ms_active_sum: d.state.profile.frame4ms_active_sum,
+        frame4ms_overruns: d.state.profile.frame4ms_overruns,
+        gp1_0_high_cycles: d.state.profile.gp1_0_high_cycles,
+        gp1_1_high_cycles: d.state.profile.gp1_1_high_cycles,
+        tx_audio_blocks: d.state.tx_audio_blocks,
+        tx_audio_checksum: d.state.tx_audio_checksum,
+    };
 }
 
 /// Populate `out` with predicted RX IF filter width and rebuild telemetry.
@@ -970,7 +1209,7 @@ pub extern "C" fn ft891_sim_snapshot(sim: *const Ft891Sim, out: *mut u8, len: us
     let Some(sim) = (unsafe { sim.as_ref() }) else {
         return 0;
     };
-    if out.is_null() || len < snapshot::STATE_SIZE {
+    if out.is_null() || len < snapshot::STATE_SIZE || sim.board.dsp.is_some() {
         return 0;
     }
     // SAFETY: Caller guarantees `out` is writable for at least `len >= STATE_SIZE` bytes.
@@ -988,7 +1227,7 @@ pub extern "C" fn ft891_sim_restore(sim: *mut Ft891Sim, buf: *const u8, len: usi
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return -1;
     };
-    if buf.is_null() || len != snapshot::STATE_SIZE {
+    if buf.is_null() || len != snapshot::STATE_SIZE || sim.board.dsp.is_some() {
         return -1;
     }
     if sim.obs_enabled {
@@ -1171,7 +1410,7 @@ pub extern "C" fn ft891_sim_observer_snapshot_checkpoint(
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return 0;
     };
-    if !sim.obs_enabled || out.is_null() || len < snapshot::STATE_SIZE {
+    if !sim.obs_enabled || out.is_null() || len < snapshot::STATE_SIZE || sim.board.dsp.is_some() {
         return 0;
     }
     // SAFETY: Caller guarantees `out` is writable for at least `len >= STATE_SIZE` bytes.
@@ -1203,7 +1442,7 @@ pub extern "C" fn ft891_sim_observer_restore_checkpoint(
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return -1;
     };
-    if buf.is_null() || len != snapshot::STATE_SIZE || !sim.obs_enabled {
+    if buf.is_null() || len != snapshot::STATE_SIZE || !sim.obs_enabled || sim.board.dsp.is_some() {
         return -1;
     }
     // SAFETY: Caller guarantees `buf` is valid for `len == STATE_SIZE` bytes.
