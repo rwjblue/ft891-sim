@@ -1,6 +1,6 @@
 [package]
 name = "ft891-sim-cli"
-description = "Native CLI runners (h8sx-elf-run and c674x-run) for the FT-891 Rust simulator"
+description = "Native CLI runners (h8sx-elf-run, c674x-run, and c674x-call) for the FT-891 Rust simulator"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,10 @@ path = "src/bin/h8sx_elf_run.rs"
 [[bin]]
 name = "c674x-run"
 path = "src/bin/c674x_run.rs"
+
+[[bin]]
+name = "c674x-call"
+path = "src/bin/c674x_call.rs"
 
 [dependencies]
 ft891-sim-core = { workspace = true, features = ["std", "observer"] }
