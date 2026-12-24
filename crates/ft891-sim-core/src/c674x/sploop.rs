@@ -524,8 +524,8 @@ pub(crate) fn step_loop_cycle_slow<B: C674xBus + ?Sized>(
 #[inline]
 pub(crate) fn finish_loop_cycle_tail(
     cpu: &mut C674xCpu,
-    e1_reg: &[u8],
-    e1_val: &[u32],
+    e1_reg: &[u8; 32],
+    e1_val: &[u32; 32],
     e1_n: usize,
 ) {
     let t = cpu.loop_state.t;

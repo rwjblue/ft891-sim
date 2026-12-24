@@ -1178,11 +1178,7 @@ pub unsafe extern "C" fn rt_exec_cold32(cpu_ptr: *mut C674xCpu, cold_idx: u32) {
         let ci = b.disc_cold[b.active_bank][cold_idx as usize];
         let (cpu, state) = active_cpu_and_state(cpu_ptr);
         let mut hook = WasmAotHook;
-        let mut bus = DspBus {
-            state,
-            aot: Some(&mut hook),
-        };
-        cpu.rt_exec_cold32(&mut bus, &ci);
+        state.rt_exec_cold32_with_aot(cpu, &ci, Some(&mut hook));
     }
 }
 
@@ -1201,11 +1197,7 @@ pub unsafe extern "C" fn rt_exec_cold16(cpu_ptr: *mut C674xCpu, cold_idx: u32) {
         let ci = b.disc_cold[b.active_bank][cold_idx as usize];
         let (cpu, state) = active_cpu_and_state(cpu_ptr);
         let mut hook = WasmAotHook;
-        let mut bus = DspBus {
-            state,
-            aot: Some(&mut hook),
-        };
-        cpu.rt_exec_cold16(&mut bus, &ci);
+        state.rt_exec_cold16_with_aot(cpu, &ci, Some(&mut hook));
     }
 }
 

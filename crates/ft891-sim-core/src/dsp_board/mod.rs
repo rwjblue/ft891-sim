@@ -18,7 +18,9 @@ use alloc::boxed::Box;
 use alloc::vec;
 use core::fmt;
 
-use crate::c674x::{C674xBus, C674xCpu, C674xCtrlReg, C674xPktCache, C674xStatus, MAX_GUARD_PCS};
+use crate::c674x::{
+    C674xBus, C674xCpu, C674xCtrlReg, C674xInsn, C674xPktCache, C674xStatus, MAX_GUARD_PCS,
+};
 
 // ---- Architectural memory map (TMS320C6746 / FT-891 DSP 02-05) ----
 
@@ -869,6 +871,28 @@ fn dat_read_le32(p: &[u8]) -> u32 {
 }
 
 impl DspBoardState {
+    /// Non-generic wrapper for WASM JIT `rt_exec_cold32` so `exec_insn32::<DspBus>` is
+    /// monomorphized once inside `ft891-sim-core` instead of duplicated in `ft891-sim-wasm`.
+    pub fn rt_exec_cold32_with_aot<'a>(
+        &mut self,
+        cpu: &mut C674xCpu,
+        ci: &C674xInsn,
+        aot: Option<&mut (dyn C674xAotHook + 'a)>,
+    ) {
+        let mut bus = DspBus { state: self, aot };
+        cpu.rt_exec_cold32(&mut bus, ci);
+    }
+
+    /// Non-generic wrapper for WASM JIT `rt_exec_cold16`.
+    pub fn rt_exec_cold16_with_aot<'a>(
+        &mut self,
+        cpu: &mut C674xCpu,
+        ci: &C674xInsn,
+        aot: Option<&mut (dyn C674xAotHook + 'a)>,
+    ) {
+        let mut bus = DspBus { state: self, aot };
+        cpu.rt_exec_cold16(&mut bus, ci);
+    }
     #[allow(clippy::too_many_lines)]
     fn new_uninitialized() -> Self {
         Self {
