@@ -1,5 +1,5 @@
-//! Clean-room `#![no_std]` Rust port of the Texas Instruments `TMS320C674x` DSP
-//! CPU core for FT-891 DSP firmware simulation.
+//! Clean-room `#![no_std]` implementation of the Texas Instruments
+//! `TMS320C674x` DSP CPU core for FT-891 DSP firmware simulation.
 //!
 //! Implements C674x VLIW execute packets, C64x+ 16-bit compact packets (`CPKT`),
 //! cycle-accurate `E1..E10` register writeback ring, split DP writebacks and
@@ -79,7 +79,7 @@ pub trait C674xBus {
 
     /// Optional guarded-PC trap callback invoked when `cpu.pc` matches `cpu.guard_pcs`.
     ///
-    /// Defaults to failing closed with [`C674xStatus::FaultFlashWrite`], matching C `c674x.c`.
+    /// Defaults to failing closed with [`C674xStatus::FaultFlashWrite`].
     fn on_guard_pc(&mut self, cpu: &mut C674xCpu, pc: u32) {
         cpu.set_fault(C674xStatus::FaultFlashWrite, pc);
     }
@@ -164,7 +164,7 @@ impl C674xCpu {
     /// Resets CPU architectural and pipeline state using `l2_base` as the reset PC and `ISTP`.
     ///
     /// Preserves attached packet cache (invalidating it), watch/breakpoint configuration,
-    /// L2 write-watch ranges, and AOT enable flags, matching `c674x_reset`.
+    /// L2 write-watch ranges, and AOT enable flags.
     pub fn reset(&mut self, l2_base: u32) {
         self.gpr = [0; 64];
         self.ctrl = [0; 32];

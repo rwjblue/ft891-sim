@@ -1,4 +1,4 @@
-//! Clean-room `#![no_std]` Rust port of the Renesas `H8SX/1653` CPU core.
+//! Clean-room `#![no_std]` implementation of the Renesas `H8SX/1653` CPU core.
 #![allow(clippy::inline_always)]
 //!
 //! Implements the H8/300H base ISA plus the H8SX extensions used by FT-891
@@ -48,7 +48,7 @@ pub const EXR_I_MASK: u8 = 0x07;
 /// Extended Control Register (`EXR`) trace bit (`T`, bit 7).
 pub const EXR_T: u8 = 0x80;
 
-/// Step / run return status codes matching C `enum h8sx_status`.
+/// Step / run return status codes for [`H8sxCpu`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum H8sxStatus {
@@ -265,7 +265,7 @@ impl Default for H8sxCpu {
 }
 
 impl H8sxCpu {
-    /// Create a freshly initialized `H8SX/1653` CPU state (matches C `h8sx_init`).
+    /// Create a freshly initialized `H8SX/1653` CPU state.
     pub const fn new() -> Self {
         Self {
             er: [0; 8],
@@ -356,7 +356,7 @@ impl H8sxCpu {
         self.er[(reg & 7) as usize] = val;
     }
 
-    /// Reset CPU registers and load `PC` from vector `0` (matches C `h8sx_reset`).
+    /// Reset CPU registers and load `PC` from vector `0`.
     pub fn reset(&mut self, bus: &mut impl H8sxBus) {
         self.reset_inner(bus, &mut NoObs);
     }
@@ -566,7 +566,7 @@ impl H8sxCpu {
         true
     }
 
-    /// Record a host-intercepted syscall control edge (matches C `h8sx_obs_record_syscall`).
+    /// Record a host-intercepted syscall control edge.
     #[cfg(feature = "observer")]
     pub fn obs_record_syscall(
         &self,

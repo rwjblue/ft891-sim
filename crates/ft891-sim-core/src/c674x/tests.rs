@@ -1,9 +1,9 @@
 //! Unit tests for the clean-room `#![no_std]` `TMS320C674x` CPU core.
 //!
-//! Ports all CPU test suites from `ft-891-firmware-study/sim/tests/c674x_test.c`
-//! plus layout/offset verification for `wasm_offset(0..71)` and extended ISA
-//! coverage (AMR circular addressing, deferred DP hazards, `SPLOOPW`/`SPMASK`,
-//! speculative AOT decode, and runtime helpers).
+//! Covers core VLIW packet execution, pipeline writebacks, interrupts,
+//! `#[repr(C)]` layout/offset verification for `wasm_offset(0..=71)`, and
+//! extended ISA semantics (AMR circular addressing, deferred DP hazards,
+//! `SPLOOPW`/`SPMASK`, speculative AOT decode, and runtime helpers).
 
 use alloc::boxed::Box;
 use core::mem::{offset_of, size_of};
@@ -134,7 +134,7 @@ fn new_cpu_and_bus(cached: bool) -> (C674xCpu, TestBus) {
     (cpu, bus)
 }
 
-// ---- Minimal C674x 32-bit Instruction Encoders (matching c674x_test.c) ----
+// ---- Minimal C674x 32-bit Instruction Encoders ----
 
 fn enc_nop(count: u32, p: bool) -> u32 {
     (((count - 1) & 0xf) << 13) | u32::from(p)
@@ -958,7 +958,7 @@ fn test_fp_recip_and_misc_isa() {
     assert_eq!(cpu.gpr[usize::from(reg_a(9))], 0x8000_0001);
 }
 
-// ---- Test: JIT-Visible #[repr(C)] Struct Layout & wasm_offset(0..71) Contract ----
+// ---- Test: JIT-Visible #[repr(C)] Struct Layout & wasm_offset(0..=71) Contract ----
 #[test]
 #[allow(clippy::too_many_lines)]
 fn test_jit_repr_c_layout_and_wasm_offsets() {
@@ -974,7 +974,7 @@ fn test_jit_repr_c_layout_and_wasm_offsets() {
     assert_eq!(offset_of!(C674xOp, imm), 8);
     assert_eq!(offset_of!(C674xOp, addr), 12);
 
-    // Verify all wasm_offset(0..71) fields exist with exact #[repr(C)] offsets
+    // Verify all wasm_offset(0..=71) fields exist with exact #[repr(C)] offsets
     assert_eq!(offset_of!(C674xCpu, gpr), 0);
     assert_eq!(offset_of!(C674xCpu, ctrl), 256);
     assert!(offset_of!(C674xCpu, pipe_ilc) > offset_of!(C674xCpu, ctrl));

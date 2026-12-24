@@ -1,5 +1,4 @@
-//! Clean-room `#![no_std]` Rust port of the TMS320C6746 / FT-891 DSP peripheral
-//! board emulator (`ft891_dsp_board.{h,c}`).
+//! Clean-room `#![no_std]` TMS320C6746 / FT-891 DSP peripheral board emulator.
 //!
 //! Covers 256 KiB L2 RAM, C64x+ INTC, PDC (`PDCCMD` privilege & MEGPD sleep),
 //! EDMA3CC, PSC0/PSC1/PLLC0/SYSCFG0, UART0 (16-byte FIFOs, scripted & timed
@@ -167,7 +166,7 @@ impl DspGuardTrip {
         }
     }
 
-    /// Human-readable name matching C `ft891_dsp_guard_trip_name`.
+    /// Human-readable guard trip name.
     #[inline]
     pub const fn name(self) -> &'static str {
         match self {
@@ -189,7 +188,7 @@ pub const fn dsp_guard_trip_name(trip: u8) -> &'static str {
     }
 }
 
-/// JEDEC CFI NOR flash command state machine (`enum ft891_dsp_cfi_state`).
+/// JEDEC CFI NOR flash command state machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DspCfiState {
@@ -401,7 +400,7 @@ impl DspFifo {
 /// Scripted UART0 probe command and captured reply telemetry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DspUartCmd {
-    /// ASCII label buffer (null-terminated for C parity).
+    /// NUL-terminated ASCII label buffer.
     pub label: [u8; 32],
     /// Outgoing command bytes injected into UART0 RX.
     pub tx: [u8; DSP_UART_CMD_BYTES],
@@ -768,7 +767,7 @@ impl Default for DspBoard {
     }
 }
 
-// ---- Freestanding IEEE-754 sin(x) matching C99 dsp_sin ----
+// ---- Freestanding IEEE-754 sin(x) ----
 
 #[allow(
     clippy::approx_constant,
@@ -2796,7 +2795,7 @@ impl DspBoard {
     }
 
     /// Resets CPU and peripheral state while preserving loaded L2 RAM and any
-    /// attached flat DVS NOR buffer (matching C `ft891_dsp_board_reset`).
+    /// attached flat DVS NOR buffer.
     pub fn reset(&mut self) {
         self.cpu.reset(DSP_L2_BASE);
         self.state.reset_peripherals(&mut self.cpu);

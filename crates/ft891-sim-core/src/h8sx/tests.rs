@@ -1,5 +1,5 @@
-//! Unit tests ported 1:1 from `sim/tests/h8sx_test.c`, plus Rust-specific
-//! coverage for `DAS`, `H8sxCpu::clone()`, and streaming [`ObsSink`].
+//! Unit tests for the `H8SX/1653` CPU core, covering base H8/300H and H8SX
+//! instruction semantics, `DAS`, [`H8sxCpu::clone()`], and streaming [`ObsSink`].
 
 extern crate std;
 

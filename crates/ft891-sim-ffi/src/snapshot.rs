@@ -3,7 +3,7 @@
 //! Keeps `MAIN` flash, `PANEL` flash, and `MAIN` RAM at known compile-time byte offsets so
 //! `ft891_sim_observer_snapshot_checkpoint` and `ft891_sim_observer_restore_checkpoint` can
 //! verify flash equality, snapshot provenance, and immediate in-place `MAIN` RAM edits
-//! identically to the C99 reference implementation.
+//! without decoding the full snapshot.
 
 use ft891_sim_core::board::{
     Atas, Board, CAT_FIFO_SIZE, FC50_FIFO_SIZE, FC50_MEM_SLOTS, FLASH_SIZE, Fc50, IO_EXT_SIZE,

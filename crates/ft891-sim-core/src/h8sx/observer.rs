@@ -1,14 +1,16 @@
-//! Opt-in per-instance execution observer (`#[cfg(feature = "observer")]`).
+//! Feature-gated per-CPU execution observer (`#[cfg(feature = "observer")]`).
 //!
-//! Mirrors the C99 `h8sx_observer` protocol while supporting both buffered
-//! event collection inside [`H8sxObserver`] and chronological streaming into
-//! an [`ObsSink`].
+//! The `observer` Cargo feature is enabled by default (`default = ["observer"]`;
+//! compile it out with `--no-default-features` or `--features wasm-slim`), while
+//! attaching an [`H8sxObserver`] to a CPU run is opt-in per call. Supports both
+//! buffered event collection inside [`H8sxObserver`] and chronological streaming
+//! into an [`ObsSink`].
 
 use alloc::vec::Vec;
 
 use super::{ADDR_MASK, H8sxCpu, ObsHook};
 
-/// Observer protocol version matching C `H8SX_OBS_PROTOCOL_VERSION`.
+/// Observer protocol version.
 pub const OBS_PROTOCOL_VERSION: u32 = 1;
 
 /// Watch rule flag: match data reads.
@@ -45,7 +47,7 @@ pub enum ObsBoard {
     Panel = 2,
 }
 
-/// Kind of observed CPU event matching C `enum h8sx_obs_event_kind`.
+/// Kind of observed CPU memory or control-flow event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ObsEventKind {
@@ -139,8 +141,8 @@ impl<F: FnMut(ObsEvent)> ObsSink for F {
     }
 }
 
-/// Opt-in per-CPU execution observer holding watch rules, counters, and an
-/// optional bounded event buffer.
+/// Per-CPU execution observer (opt-in attachment) holding watch rules,
+/// counters, and an optional bounded event buffer.
 #[derive(Clone, Debug)]
 pub struct H8sxObserver {
     /// Board identifier applied to emitted events.
@@ -165,7 +167,7 @@ pub struct H8sxObserver {
 }
 
 impl H8sxObserver {
-    /// Create a buffered observer matching C `h8sx_obs_init`.
+    /// Create a buffered execution observer with the given watch rules and limits.
     pub fn new(board: ObsBoard, rules: Vec<ObsRule>, capacity: usize, max_events: u64) -> Self {
         let active_mask = compute_active_mask(&rules);
         Self {

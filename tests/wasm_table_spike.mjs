@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Phase 0 spike: verify that Rust wasm32-unknown-unknown linked with
+// Smoke test: verify that freestanding `ft891sim.wasm` linked with
 // `-C link-arg=--export-table` exposes `__indirect_function_table` and allows
 // zero-JS-crossing hot-patching of `wasm_get_aot_slot()` with a dynamically
-// compiled WebAssembly function (matching site/web/c674x_wasm_jit.js).
+// compiled WebAssembly JIT function.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";

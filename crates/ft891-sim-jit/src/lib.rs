@@ -44,8 +44,6 @@ use std::sync::Arc;
 use ft891_sim_core::c674x::{C674xBus, C674xCpu, C674xStatus, CODE_PG_WORDS};
 use ft891_sim_core::dsp_board::{C674xAotHook, DspBoard, DspBoardState, DspBus};
 
-pub use ft891_sim_core::PORT_BASE_SHA;
-
 /// Returns `true` when the Cranelift JIT backend is available on the current host.
 pub fn jit_supported() -> bool {
     cfg!(any(

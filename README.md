@@ -1,23 +1,101 @@
 # ft891-sim
 
-Clean-room MIT Rust simulator workspace for the **Yaesu FT-891** (dual-MCU `H8SX/1653` MAIN + PANEL and optional Tri-MCU `TMS320C6746` DSP).
+Clean-room MIT Rust simulator for the **Yaesu FT-891** transceiver — modeling both Renesas `H8SX/1653` microcontrollers (`MAIN` + `PANEL`), 32 KiB SPI Mode 3 FRAM, front-panel controls and 160×48 monochrome LCD, CAT/FC-50/ATAS-120A peripherals, and an optional cycle-accurate Texas Instruments `TMS320C6746` VLIW DSP (`96 kHz` audio + `EMIFA CS2` NOR flash) with native Cranelift JIT and freestanding WebAssembly runtimes.
 
-Never distributes Yaesu firmware; all live firmware runs load user-supplied stock or patched images strictly from outside this repository.
+- **Try it live in the browser:** [ft891.n1rwj.com/simulator.html](https://ft891.n1rwj.com/simulator.html) *(hosted by the companion [FT-891 Firmware Study](https://github.com/rwjblue/ft-891-firmware-study) using `ft891sim.wasm` built from this repository)*
+- **Rust core crate on crates.io:** [`ft891-sim-core`](https://crates.io/crates/ft891-sim-core) (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero runtime dependencies)
+- **Deep dives:** [Architecture](docs/architecture.md) · [Developer Walkthrough](docs/walkthrough.md) · [Changelog](CHANGELOG.md)
+
+> **Firmware notice:** This repository never distributes Yaesu firmware or manual content. Running real stock or patched FT-891 images requires supplying your own firmware files from outside this checkout.
 
 ## Workspace crates
 
-| Path | Description |
-| --- | --- |
-| `crates/ft891-sim-core` | `#![no_std]`, zero-dependency simulator core (H8SX/1653 CPU, SPI Mode 3 FRAM, DSP mock, dual/tri-MCU board, C674x DSP core & peripheral board, feature-gated execution observer). |
-| `crates/ft891-sim-jit` | Pure-Rust Cranelift JIT accelerator for the TMS320C6746 DSP core. |
-| `crates/ft891-sim-ffi` | `cdylib` exporting the flat `libft891sim` C ABI (`ft891_api.h`) for Python `ctypes` frontends and acceptance suites. |
-| `crates/ft891-sim-wasm` | `#![no_std]` `wasm32-unknown-unknown` build exporting `ft891sim.wasm` and the C674x WASM JIT indirect-table bridge. |
-| `crates/ft891-sim-cli` | Native `h8sx-elf-run`, `c674x-run`, and `c674x-call` command-line runners. |
+| Crate | Published | Purpose |
+| --- | :---: | --- |
+| [`crates/ft891-sim-core`](crates/ft891-sim-core) | `crates.io` | `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero-dependency simulator core: `H8SX/1653` CPU (`h8sx`), SPI Mode 3 FRAM (`fram`), virtual DSP responder (`dsp_mock`), dual/tri-MCU board (`board`), `TMS320C6746` VLIW DSP core (`c674x`), DSP peripheral board (`dsp_board`), and feature-gated execution observers. |
+| [`crates/ft891-sim-jit`](crates/ft891-sim-jit) | internal | Pure-Rust Cranelift JIT accelerator for `TMS320C6746` L2 execute packets, superblocks, and steady-state `SPLOOP` kernels (`x86_64`, `aarch64`, `riscv64`, `s390x`, with safe interpreter fallback elsewhere). |
+| [`crates/ft891-sim-ffi`](crates/ft891-sim-ffi) | internal | `libft891sim` `cdylib` exporting 55 flat `extern "C"` symbols, `#[repr(C)]` telemetry structs, deterministic fixed-size board snapshots (`FT891SN2`), and provenance-checked observer checkpoints for C and Python `ctypes` frontends. |
+| [`crates/ft891-sim-wasm`](crates/ft891-sim-wasm) | internal | Freestanding `wasm32-unknown-unknown` build (`ft891sim.wasm`) with a static linear-memory allocator, 2 dual-MCU slots + shared Tri-MCU DSP, 97 `extern "C"` exports, `wasm_offset(0..=71)` layout introspection, and an exported `__indirect_function_table` JIT bridge. |
+| [`crates/ft891-sim-cli`](crates/ft891-sim-cli) | internal | Three native command-line tools: `h8sx-elf-run` (ELF32-H8300 runner), `c674x-run` (standalone DSP + WAV audio + 43-key JSON profiler), and `c674x-call` (interactive stdin/stdout DSP routine and `DspBoard` probe). |
+
+## Quickstart (Rust)
+
+Add `ft891-sim-core` to your `Cargo.toml` (`default-features = false` disables execution observers when you don't need instruction/FRAM tracing):
+
+```toml
+[dependencies]
+ft891-sim-core = { version = "0.1", default-features = false }
+```
+
+Boot a dual-MCU virtual FT-891, send a CAT command, and inspect the 160×48 monochrome LCD framebuffer:
+
+```rust,no_run
+use ft891_sim_core::board::{Board, KeyId, LCD_FB_SIZE};
+
+let main_flash: Vec<u8> = std::fs::read("path/to/main.bin").unwrap();
+let panel_flash: Vec<u8> = std::fs::read("path/to/panel.bin").unwrap();
+
+let mut board = Board::new_boxed();
+board.load_main_flash(&main_flash);
+board.load_panel_flash(&panel_flash);
+board.reset();
+
+// Boot for 3 virtual seconds (steps MAIN, PANEL, SCI wires, timers, FRAM, and DSP mock).
+board.step_ms(3_000).expect("board fault during boot");
+
+// Query VFO-A frequency over the virtual CAT port (MAIN SCI4).
+board.cat_write(b"FA;");
+board.step_ms(50).expect("board fault during CAT poll");
+let mut reply = [0u8; 64];
+let n = board.cat_read(&mut reply);
+println!("CAT reply: {}", String::from_utf8_lossy(&reply[..n]));
+
+// Press a front-panel key and inspect the 960-byte (160x48 1-bpp) LCD framebuffer.
+board.set_key(KeyId::Menu as u32, true);
+board.step_ms(80).unwrap();
+board.set_key(KeyId::Menu as u32, false);
+let fb: &[u8; LCD_FB_SIZE] = board.lcd_framebuffer();
+println!("LCD writes: {}, first byte: {:#04x}", board.lcd_write_count, fb[0]);
+```
+
+For Tri-MCU DSP attachment, `DspAudioHandler` audio callbacks, native Cranelift JIT, CLI usage, FFI, and WASM embedding, see the [Developer Walkthrough](docs/walkthrough.md).
+
+## CLI tools & WASM build
+
+Build and run the native CLI tools directly with Cargo:
+
+```sh
+# Execute a standalone H8SX ELF binary (with optional strict write checks and NDJSON observer)
+cargo run --release -p ft891-sim-cli --bin h8sx-elf-run -- path/to/test.elf
+
+# Run a decoded 256 KiB TMS320C6746 L2 DSP image with WAV audio and Cranelift JIT
+cargo run --release -p ft891-sim-cli --bin c674x-run -- \
+  --image path/to/dsp_l2.bin --wav-in rx.wav --wav-out out.wav --out-json report.json
+
+# Interactively probe isolated C674x routines or full DspBoard state over stdin/stdout JSON
+cargo run --release -p ft891-sim-cli --bin c674x-call -- path/to/dsp_l2.bin
+```
+
+Build and smoke-test the freestanding WebAssembly module (`dist/ft891sim.wasm`):
+
+```sh
+mise run test-wasm
+```
 
 ## Local development
+
+Requires Rust `1.85+` (pinned via `mise.toml` along with Node.js for the WASM smoke test) and the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`).
 
 ```sh
 mise run check
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for unreleased changes and [PORT_BASE.toml](PORT_BASE.toml) for upstream C99 parity tracking against `rwjblue/ft-891-firmware-study`. MIT licensed; not affiliated with Yaesu.
+`mise run check` runs `cargo fmt --all -- --check`, `#![no_std]` and `wasm-slim` feature checks on `ft891-sim-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace`, and `mise run test-wasm`.
+
+## Related repositories
+
+- **[`rwjblue/ft-891-firmware-study`](https://github.com/rwjblue/ft-891-firmware-study)** — Clean-room FT-891 firmware documentation, hardware maps, and the live browser simulator at [ft891.n1rwj.com/simulator.html](https://ft891.n1rwj.com/simulator.html).
+- **[`rwjblue/ft891-rs`](https://github.com/rwjblue/ft891-rs)** — `#![no_std]` Rust SDK (`ft891-head`, `ft891-cat`, `ft891-tft-ui`) and `ft891-radiosim` test harness built on `ft891-sim-core`.
+- **[`rwjblue/ft-891-patches`](https://github.com/rwjblue/ft-891-patches)** — Open-source FT-891 firmware mods verified end-to-end against `ft891-sim`.
+
+MIT licensed. Not affiliated with Yaesu Musen Co., Ltd.

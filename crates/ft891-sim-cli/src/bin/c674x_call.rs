@@ -1,9 +1,13 @@
-//! Isolated routine runner for `TMS320C674x` L2 images.
+//! Isolated routine runner and interactive `DspBoard` probe for `TMS320C674x`
+//! L2 images.
 //!
-//! Clean-room Rust port of `ft-891-firmware-study/sim/tools/c674x_call.c`.
 //! Loads a 256 KiB L2 RAM image (synthetic in offline tests or user-supplied
 //! decoded DSP binary) and processes newline-delimited commands on stdin,
-//! emitting one JSON object per query command on stdout.
+//! emitting one JSON object per query command on stdout. Supports both
+//! isolated CPU routine commands (`write16`, `read16`, `read_reg`, `call`,
+//! etc.) and interactive `DspBoard` probe commands (`board_reset`,
+//! `board_rx_unmuted`, `board_default_uart`, `board_uart_cmd`, `board_run`,
+//! `board_read16`, `board_read32`).
 
 use std::env;
 use std::fs;

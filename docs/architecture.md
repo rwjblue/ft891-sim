@@ -1,0 +1,78 @@
+# Architecture
+
+`ft891-sim` models the digital control and baseband-DSP planes of the Yaesu FT-891 in pure safe Rust (`#![no_std]` + `alloc` in `ft891-sim-core`), with optional native and WebAssembly JIT acceleration for the `TMS320C6746` DSP.
+
+```text
+                           ┌─────────────────────────────────────────┐
+                           │             ft891-sim-core              │
+                           │      (#![no_std], forbid(unsafe))       │
+                           │                                         │
+  Front panel inputs ─────►│  PANEL H8SX/1653 ◄── SCI4/5 ──► MAIN    │◄────► CAT (SCI4)
+  LCD (160x48 1-bpp) ◄─────│  (384 KiB Flash,              H8SX/1653 │◄────► FC-50 (SCI6)
+  LEDs / Sidetone    ◄─────│   40 KiB RAM)                 (384 KiB, │◄────► ATAS-120A
+                           │                                40 KiB)  │◄────► FRAM (32 KiB SPI)
+                           │                                  │      │
+                           │                            SCI2 / DRST  │
+                           │                        ┌─────────┴───────────┐
+                           │                        ▼                     ▼
+                           │               DspMock (default)    DspBoard (Tri-MCU)
+                           │               fast protocol stub   TMS320C6746 VLIW
+                           │                                    256 KiB L2, 96 kHz
+                           │                                    McASP0/EDMA3, NOR
+                           └────────────────────────┬─────────────────────┘
+                                                    │ C674xAotHook
+                              ┌─────────────────────┼─────────────────────┐
+                              ▼                     ▼                     ▼
+                       ft891-sim-jit         ft891-sim-ffi         ft891-sim-wasm
+                      (Cranelift JIT)        (libft891sim)        (ft891sim.wasm)
+                                                    │                     │
+                                             ft891-sim-cli       Browser JS JIT host
+                                      (h8sx-elf-run, c674x-*)  (ft891.n1rwj.com/simulator)
+```
+
+## 1. Dual-MCU Board (`H8SX/1653` MAIN + PANEL)
+
+`Board` (`ft891_sim_core::board::Board`) owns two independent `H8sxCpu` cores and their `McuState` memory/peripheral banks (`384 KiB` flash at `0x000000`, `40 KiB` internal RAM at `0xff2000..=0xffbfff`, `4 KiB` extended I/O at `0xffe000..=0xffeffe`, and `4 KiB` I/O at `0xfff000..=0xffffff`).
+
+### Virtual-time pacing (`step_ms`)
+
+Each virtual millisecond is divided into `slices_per_ms` interleaved slices (default `16`):
+
+1. **Clock scaling (`SCKCR`) & WDT slices:** Each MCU scales its instruction budget (`main_insns_per_slice` / `panel_insns_per_slice`, default `691`, ≈ `11.06 M` insns/s) by its effective `ICK` divider, and allocates fifths of `Pφ` to the hardware watchdog (`Wdt`, `TCSR.CKS` dividers `2..=131072`) for the slice.
+2. **Fast-slice execution (`FastSliceBus`):** Non-observed stepping hoists direct flash and RAM slices into a single concrete `FastSliceBus<'a>`, allowing `MAIN` and `PANEL` to share one monomorphized `H8sxCpu::run_loop` while routing MMIO and `PANEL`'s watched LCD framebuffer (`0xff38b8..0xff3c78`) to cold `H8sxSlowBus` handlers.
+3. **Wire pumping & peripheral IRQs:** Between slices, `Board` pumps bytes across all five virtual UARTs (`MAIN SCI5` ↔ `PANEL SCI4`, `MAIN SCI2` ↔ `DspMock` or attached `DspBoard`, `MAIN SCI4` ↔ CAT FIFO, `MAIN SCI6` ↔ `Fc50`), services pending RX/TX interrupts (with critical-section unmask retries), and latches `1 ms` `TPU0` (`MAIN`) and `TPU3` (`PANEL`) timer ticks.
+4. **Module-stop gating (`MSTPCR`):** Peripheral reads/writes and SCI pumps respect `MSTPCRA`/`MSTPCRB`/`MSTPCRC` stop bits so firmware power-management sequences behave authentically.
+
+### Modeled board peripherals
+
+- **32 KiB SPI Mode 3 FRAM (`fram::Fram`):** Bit-banged on `MAIN` Port F (`PFDR`/`PORTF`), supporting `WREN`/`WRDI`/`RDSR`/`WRSR`/`READ`/`WRITE`, block-protect (`BP0`/`BP1`) and `/WP` write protection, power-on marker seeding, and optional transaction-level observer events.
+- **Virtual DSP responder (`dsp_mock::DspMock`):** Fast default `SCI2` peer responding to the FT-891 `MAIN ↔ DSP` protocol (RX filter/mode/shift/width/AGC/DNR/Notch/APF, S-meter/COMP/zero-beat polling, and DVS voice-memory play/record/erase timing) when real DSP emulation is not attached.
+- **Front-panel I/O & LCD:** 14 matrix/discrete keys (`KeyId`), 3 quadrature/timer encoders (main dial, `MULTI`, clarifier/shift), AF gain pot, MIC/DATA PTT, CW dot/dash/TX-REQ lines, power-good pin, 160×48 monochrome LCD framebuffer (`960` bytes) with write counter, LED states, and TPU sidetone pitch.
+- **Accessories & synthetic sensors:** Virtual `FC-50` automatic antenna tuner (`SCI6`), virtual motorized `ATAS-120A` whip antenna (`rf_dac_ch10` + SWR curve feedback), configurable ADC meter inputs, and an optional synthetic RF beacon scope.
+
+## 2. Tri-MCU `TMS320C6746` DSP (`c674x` + `dsp_board`)
+
+Attaching a `DspBoard` via `Board::attach_dsp` / `load_dsp_bin` / `load_dsp_dat` replaces `DspMock` as the active `MAIN SCI2` responder (`DspMock` remains attached as a passive wire tap for telemetry) and couples `MAIN`'s `PIDR.7` (`DRST`) pin to the DSP reset line.
+
+- **CPU core (`c674x::C674xCpu`):** `#[repr(C)]` state modeling 64 GPRs (`A0..=A31`, `B0..=B31`), control registers, 16-bit compact and 32-bit standard VLIW execute packets, multi-cycle writeback ring (`E1..E10`), deferred `DP` hazard evaluation, `SPLOOP`/`SPKERNEL` software-pipelined loops, `AMR` circular addressing, IEEE-754 single/double-precision floating point, and pre-decoded packet/loop caches (`C674xPktCache`).
+- **Peripheral board (`dsp_board::DspBoard`):** `256 KiB` L2 SRAM (`0x1180_0000..0x1184_0000`), `UART0` (`INT6`), `SPI1` + `ADC101S021` (`INT7`), `McASP0` + `EDMA3CC` 96 kHz ping-pong audio (`INT5`/`INT8`) driven through the pluggable `DspAudioHandler` trait, `Timer64P2` (`INT4`), `ePWM1`, `GPIO`, `PSC0/1`, `PLLC0`, `SYSCFG0`, `EMIFA CS2` JEDEC CFI NOR flash backing with DVS write guards, and a `368.64 MHz` cycle-budget profiler.
+
+## 3. Execution Acceleration Tiers
+
+`DspBoard` runs the exact same architectural semantics across three execution tiers via the `C674xAotHook` trait:
+
+1. **Pre-decoded interpreter (`ft891-sim-core`):** Compiles L2 execute packets and `SPLOOP` templates into dense `C674xOp` arrays on first execution, with halfword and fetch-packet-header self-modifying-code (SMC) invalidation.
+2. **Native Cranelift JIT (`ft891-sim-jit`):** Discovers reachable L2 packets, superblocks, and steady-state `SPLOOP` kernels and compiles them in memory with Cranelift (`x86_64`, `aarch64`, `riscv64`, `s390x`) with bounded SHA-256 caching and transparent interpreter fallback for cold instructions, guard PCs, and SMC writes.
+3. **Freestanding WASM indirect-table bridge (`ft891-sim-wasm`):** Compiles with `default-features = false, features = ["wasm-slim"]`, a static `5 MiB` `.bss` bump allocator (zero `memory.grow()` after instantiation), and `-C link-arg=--export-table`. A browser JS JIT host inspects `C674xCpu` offsets via `wasm_offset(0..=71)`, discovers L2 superblocks via `wasm_aot_discover*`, emits WebAssembly bytecode calling `rt_*` helpers directly, and hot-patches `wasm_get_aot_slot()` inside `__indirect_function_table` for zero-JS-crossing dispatch.
+
+## 4. Observers, Snapshots & FFI
+
+- **Execution observer (`observer` Cargo feature, on by default):** Attaches per-CPU `H8sxObserver` watch rules (PC, RAM, MMIO, stack floor, call/return/branch/IRQ edges) and `Fram` transaction tracing without overhead when compiled out (`--no-default-features`).
+- **Fixed-size snapshots (`ft891-sim-ffi::snapshot`):** Deterministic little-endian binary snapshots (`FT891SN2` magic) keeping `MAIN` flash, `PANEL` flash, and contiguous `MAIN` RAM + extended I/O + I/O banks at compile-time offsets so checkpoint verification and fast rollback work in constant time.
+
+## 5. Scope & Intentional Boundaries
+
+- **H8SX timing is slice-paced, not cycle-accurate:** Instruction throughput uses a fixed per-slice budget (~2 clocks/insn), and WDT overflow raises `H8sxStatus::FaultWdt` rather than executing a hardware reset vector.
+- **No analog RF front-end physics:** PLL/DDS/BPF/RF shift-register writes are stored in I/O shadows; meter and RF-scope ADC values come from host-supplied inputs or synthetic beacons rather than an RF-to-IF analog chain.
+- **No external codec I2C/SPI state machine:** `McASP0` exchanges PCM samples directly with `DspAudioHandler` without modeling `CS4270` or `TLV320AIC3204` control registers.
+- **Fail-closed ISA subsets:** Both `H8SX/1653` and `TMS320C674x` implement the instruction sets exercised by FT-891 firmware and GCC/assembly patches and return `FaultUnimpl` on unimplemented encodings rather than silently mis-executing.
