@@ -56,6 +56,80 @@ impl DvsMode {
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
+
+    /// Reconstruct a [`DvsMode`] from its numeric wire representation.
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            DSP_DVS_MODE_IDLE => Some(Self::Idle),
+            DSP_DVS_MODE_ERASING => Some(Self::Erasing),
+            DSP_DVS_MODE_RECORDING => Some(Self::Recording),
+            DSP_DVS_MODE_PLAYING => Some(Self::Playing),
+            DSP_DVS_MODE_ERROR => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// Complete internal framing, TX queue, command log, RX filter tracker, and DVS
+/// timer state of [`DspMock`] (excluding `pub state: DspState`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DspMockRawState {
+    /// Partial 3-byte incoming command buffer.
+    pub rx_buf: [u8; 3],
+    /// Current byte index into `rx_buf` (`0..=2`).
+    pub rx_pos: u8,
+    /// Outgoing `SCI2` TX ring buffer.
+    pub tx_q: [u8; DSP_TX_QUEUE_SIZE],
+    /// TX ring read index.
+    pub tx_head: u8,
+    /// TX ring write index.
+    pub tx_tail: u8,
+    /// Number of bytes queued in `tx_q`.
+    pub tx_count: u8,
+    /// Circular 64-entry command log.
+    pub log: [DspCmdEntry; DSP_LOG_SIZE],
+    /// Next write index into `log`.
+    pub log_head: u32,
+    /// Total commands logged.
+    pub log_total: u32,
+    /// Bitmask of width opcodes (`0x32..=0x38`) seen since reset.
+    pub width_seen: u8,
+    /// Whether RX mode (`0x31`) has been written since reset.
+    pub mode_seen: bool,
+    /// Last predicted filter mode.
+    pub filter_mode: u8,
+    /// Active predicted filter width source opcode (`0` if unset).
+    pub filter_op: u8,
+    /// Active predicted filter width code.
+    pub filter_code: u16,
+    /// Cumulative predicted RX filter rebuilds.
+    pub filter_rebuilds: u32,
+    /// DVS empty-channel bitmask.
+    pub dvs_empty_mask: u8,
+    /// Whether a DVS timer is actively running.
+    pub dvs_active: bool,
+    /// Current DVS operating mode.
+    pub dvs_mode: DvsMode,
+    /// Active DVS channel (`0..5`, or `0x0f` for erase-all).
+    pub dvs_active_ch: u8,
+    /// Completion status byte queued when the active DVS timer expires.
+    pub dvs_active_status: u8,
+    /// Whether an asynchronous `[0xc7, status]` DVS completion is pending emit.
+    pub dvs_pending_valid: bool,
+    /// Pending asynchronous DVS status byte.
+    pub dvs_pending_status: u8,
+    /// Per-channel DVS playback durations in ms.
+    pub dvs_duration_ms: [u32; DSP_DVS_CHANNELS],
+    /// Custom DVS erase delay override (`0` = default).
+    pub dvs_erase_delay_ms: u32,
+    /// Custom DVS error delay override (`0` = default).
+    pub dvs_error_delay_ms: u32,
+    /// Elapsed milliseconds in current/most recent DVS op.
+    pub dvs_elapsed_ms: u32,
+    /// Remaining milliseconds in current DVS op.
+    pub dvs_remaining_ms: u32,
+    /// Monotonic DVS event sequence counter.
+    pub dvs_event_seq: u32,
 }
 
 /// Snapshot of the virtual DVS voice memory state.
@@ -715,6 +789,72 @@ impl DspMock {
     /// Return `true` once MAIN has polled DSP version via `0xf0`.
     pub const fn link_ready(&self) -> bool {
         self.state.link_ready
+    }
+
+    /// Export internal framing, queue, log, filter, and DVS timer state for lossless snapshotting.
+    pub fn raw_state(&self) -> DspMockRawState {
+        DspMockRawState {
+            rx_buf: self.rx_buf,
+            rx_pos: self.rx_pos,
+            tx_q: self.tx_q,
+            tx_head: self.tx_head,
+            tx_tail: self.tx_tail,
+            tx_count: self.tx_count,
+            log: self.log,
+            log_head: self.log_head,
+            log_total: self.log_total,
+            width_seen: self.width_seen,
+            mode_seen: self.mode_seen,
+            filter_mode: self.filter_mode,
+            filter_op: self.filter_op,
+            filter_code: self.filter_code,
+            filter_rebuilds: self.filter_rebuilds,
+            dvs_empty_mask: self.dvs.empty_mask,
+            dvs_active: self.dvs.active,
+            dvs_mode: self.dvs.mode,
+            dvs_active_ch: self.dvs.active_ch,
+            dvs_active_status: self.dvs.active_status,
+            dvs_pending_valid: self.dvs.pending_valid,
+            dvs_pending_status: self.dvs.pending_status,
+            dvs_duration_ms: self.dvs.duration_ms,
+            dvs_erase_delay_ms: self.dvs.erase_delay_ms,
+            dvs_error_delay_ms: self.dvs.error_delay_ms,
+            dvs_elapsed_ms: self.dvs.elapsed_ms,
+            dvs_remaining_ms: self.dvs.remaining_ms,
+            dvs_event_seq: self.dvs.event_seq,
+        }
+    }
+
+    /// Restore internal framing, queue, log, filter, and DVS timer state from a [`DspMockRawState`].
+    pub fn set_raw_state(&mut self, raw: &DspMockRawState) {
+        self.rx_buf = raw.rx_buf;
+        self.rx_pos = raw.rx_pos;
+        self.tx_q = raw.tx_q;
+        self.tx_head = raw.tx_head;
+        self.tx_tail = raw.tx_tail;
+        self.tx_count = raw.tx_count;
+        self.log = raw.log;
+        self.log_head = raw.log_head;
+        self.log_total = raw.log_total;
+        self.width_seen = raw.width_seen;
+        self.mode_seen = raw.mode_seen;
+        self.filter_mode = raw.filter_mode;
+        self.filter_op = raw.filter_op;
+        self.filter_code = raw.filter_code;
+        self.filter_rebuilds = raw.filter_rebuilds;
+        self.dvs.empty_mask = raw.dvs_empty_mask;
+        self.dvs.active = raw.dvs_active;
+        self.dvs.mode = raw.dvs_mode;
+        self.dvs.active_ch = raw.dvs_active_ch;
+        self.dvs.active_status = raw.dvs_active_status;
+        self.dvs.pending_valid = raw.dvs_pending_valid;
+        self.dvs.pending_status = raw.dvs_pending_status;
+        self.dvs.duration_ms = raw.dvs_duration_ms;
+        self.dvs.erase_delay_ms = raw.dvs_erase_delay_ms;
+        self.dvs.error_delay_ms = raw.dvs_error_delay_ms;
+        self.dvs.elapsed_ms = raw.dvs_elapsed_ms;
+        self.dvs.remaining_ms = raw.dvs_remaining_ms;
+        self.dvs.event_seq = raw.dvs_event_seq;
     }
 
     fn push_tx(&mut self, b: u8) {

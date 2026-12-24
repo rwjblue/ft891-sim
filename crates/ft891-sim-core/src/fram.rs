@@ -76,6 +76,79 @@ pub enum FramState {
     WrsrData = 7,
 }
 
+impl FramState {
+    /// Return the numeric wire discriminant.
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Reconstruct a [`FramState`] from its numeric wire discriminant.
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Idle),
+            1 => Some(Self::Cmd),
+            2 => Some(Self::AddrHi),
+            3 => Some(Self::AddrLo),
+            4 => Some(Self::ReadData),
+            5 => Some(Self::WriteData),
+            6 => Some(Self::RdsrData),
+            7 => Some(Self::WrsrData),
+            _ => None,
+        }
+    }
+}
+
+/// Complete internal SPI register, counter, and observer transaction state of
+/// [`Fram`] (excluding the 32 KiB storage array accessed via [`Fram::data`]).
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct FramRawState {
+    /// Status register (`bit 1 = WEL`, `bits 3..2 = BP1..BP0`).
+    pub status_reg: u8,
+    /// SPI bus state machine phase.
+    pub state: FramState,
+    /// Previous `/CS` pin level.
+    pub prev_cs: bool,
+    /// Previous `SCK` pin level.
+    pub prev_sck: bool,
+    /// Current `MISO` output level (`0` or `1`).
+    pub miso: u8,
+    /// Incoming MOSI shift register.
+    pub shift_in: u8,
+    /// Outgoing MISO shift register.
+    pub shift_out: u8,
+    /// Number of bits shifted into `shift_in` (`0..=7`).
+    pub bit_cnt: u8,
+    /// Current 15-bit FRAM address (plus internal read-mode marker bit 15).
+    pub addr: u16,
+    /// Cumulative SPI `READ` byte count.
+    pub read_count: u32,
+    /// Cumulative committed SPI `WRITE` byte count.
+    pub write_count: u32,
+    /// Observer transaction ID (always `0` when the `observer` feature is disabled).
+    pub obs_tx_id: u32,
+    /// Observer `/CS`-fall initiator PC.
+    pub obs_init_pc: u32,
+    /// Observer last MAIN CPU PC.
+    pub obs_pc: u32,
+    /// Observer last MAIN CPU total instruction count.
+    pub obs_insn: u64,
+    /// Observer last MAIN CPU foreground instruction count.
+    pub obs_fg_insn: u64,
+    /// Observer IRQ depth at `/CS` fall.
+    pub obs_init_irq_depth: u16,
+    /// Observer last IRQ depth.
+    pub obs_irq_depth: u16,
+    /// Observer active transaction flag.
+    pub obs_tx_active: bool,
+    /// Observer active transaction opcode.
+    pub obs_tx_cmd: u8,
+    /// Observer data-seen flag for the current transaction.
+    pub obs_tx_data_seen: bool,
+    /// Observer IRQ-interleaved ambiguity flag for the current transaction.
+    pub obs_tx_ambiguous: bool,
+}
+
 /// Decoded FRAM SPI observer event kind.
 #[cfg(feature = "observer")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -410,6 +483,93 @@ impl Fram {
     /// Total number of FRAM data bytes committed via SPI `WRITE`.
     pub const fn write_count(&self) -> u32 {
         self.write_count
+    }
+
+    /// Export internal SPI state, counters, and observer tracking state for lossless snapshotting.
+    pub const fn raw_state(&self) -> FramRawState {
+        #[cfg(feature = "observer")]
+        {
+            FramRawState {
+                status_reg: self.status_reg,
+                state: self.state,
+                prev_cs: self.prev_cs,
+                prev_sck: self.prev_sck,
+                miso: self.miso,
+                shift_in: self.shift_in,
+                shift_out: self.shift_out,
+                bit_cnt: self.bit_cnt,
+                addr: self.addr,
+                read_count: self.read_count,
+                write_count: self.write_count,
+                obs_tx_id: self.obs.tx_id,
+                obs_init_pc: self.obs.init_pc,
+                obs_pc: self.obs.pc,
+                obs_insn: self.obs.insn,
+                obs_fg_insn: self.obs.fg_insn,
+                obs_init_irq_depth: self.obs.init_irq_depth,
+                obs_irq_depth: self.obs.irq_depth,
+                obs_tx_active: self.obs.tx_active,
+                obs_tx_cmd: self.obs.tx_cmd,
+                obs_tx_data_seen: self.obs.tx_data_seen,
+                obs_tx_ambiguous: self.obs.tx_ambiguous,
+            }
+        }
+        #[cfg(not(feature = "observer"))]
+        {
+            FramRawState {
+                status_reg: self.status_reg,
+                state: self.state,
+                prev_cs: self.prev_cs,
+                prev_sck: self.prev_sck,
+                miso: self.miso,
+                shift_in: self.shift_in,
+                shift_out: self.shift_out,
+                bit_cnt: self.bit_cnt,
+                addr: self.addr,
+                read_count: self.read_count,
+                write_count: self.write_count,
+                obs_tx_id: 0,
+                obs_init_pc: 0,
+                obs_pc: 0,
+                obs_insn: 0,
+                obs_fg_insn: 0,
+                obs_init_irq_depth: 0,
+                obs_irq_depth: 0,
+                obs_tx_active: false,
+                obs_tx_cmd: 0,
+                obs_tx_data_seen: false,
+                obs_tx_ambiguous: false,
+            }
+        }
+    }
+
+    /// Restore internal SPI state, counters, and observer tracking state from a [`FramRawState`].
+    pub fn set_raw_state(&mut self, raw: FramRawState) {
+        self.status_reg = raw.status_reg;
+        self.state = raw.state;
+        self.prev_cs = raw.prev_cs;
+        self.prev_sck = raw.prev_sck;
+        self.miso = raw.miso;
+        self.shift_in = raw.shift_in;
+        self.shift_out = raw.shift_out;
+        self.bit_cnt = raw.bit_cnt;
+        self.addr = raw.addr;
+        self.read_count = raw.read_count;
+        self.write_count = raw.write_count;
+        #[cfg(feature = "observer")]
+        {
+            self.obs.tx_id = raw.obs_tx_id;
+            self.obs.init_pc = raw.obs_init_pc;
+            self.obs.pc = raw.obs_pc;
+            self.obs.insn = raw.obs_insn;
+            self.obs.fg_insn = raw.obs_fg_insn;
+            self.obs.init_irq_depth = raw.obs_init_irq_depth;
+            self.obs.irq_depth = raw.obs_irq_depth;
+            self.obs.tx_active = raw.obs_tx_active;
+            self.obs.tx_cmd = raw.obs_tx_cmd;
+            self.obs.tx_data_seen = raw.obs_tx_data_seen;
+            self.obs.tx_ambiguous = raw.obs_tx_ambiguous;
+        }
     }
 
     /// Update SPI pins directly (`cs`, `sck`, `mosi`, `wp` are `0` or nonzero) and return
