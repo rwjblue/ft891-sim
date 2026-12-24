@@ -453,8 +453,73 @@ pub(crate) fn fp_addsub_dp(
     res_bits
 }
 
+/// Finishes rounding and packing a normalized 106-bit `MPYDP` significand product.
+#[allow(clippy::too_many_arguments)]
+fn fp_mpydp_finish(
+    a_exp: u32,
+    b_exp: u32,
+    sign: u64,
+    phi: u64,
+    plo: u64,
+    rmode: u32,
+    mut flags: u32,
+    flags_out: &mut u32,
+) -> u64 {
+    let (mut norm_exp, mut sig, rem, half) = if (phi & (1u64 << 41)) != 0 {
+        (
+            (a_exp as i32) + (b_exp as i32) - 1022,
+            (phi << 11) | (plo >> 53),
+            plo & ((1u64 << 53) - 1),
+            1u64 << 52,
+        )
+    } else {
+        (
+            (a_exp as i32) + (b_exp as i32) - 1023,
+            (phi << 12) | (plo >> 52),
+            plo & ((1u64 << 52) - 1),
+            1u64 << 51,
+        )
+    };
+    if norm_exp <= 0 {
+        flags |= 0x180;
+        *flags_out = flags;
+        return if (rmode == 2 && sign == 0) || (rmode == 3 && sign != 0) {
+            sign | 0x0010_0000_0000_0000
+        } else {
+            sign
+        };
+    }
+    if rem != 0 {
+        flags |= 0x80;
+        let inc = match rmode {
+            0 => rem > half || (rem == half && (sig & 1) != 0),
+            2 => sign == 0,
+            3 => sign != 0,
+            _ => false,
+        };
+        if inc {
+            sig += 1;
+            if sig == (1u64 << 53) {
+                sig >>= 1;
+                norm_exp += 1;
+            }
+        }
+    }
+    let res_bits = if norm_exp >= 2047 {
+        flags |= 0xc0;
+        if rmode == 1 || (rmode == 2 && sign != 0) || (rmode == 3 && sign == 0) {
+            sign | 0x7fef_ffff_ffff_ffff
+        } else {
+            sign | 0x7ff0_0000_0000_0000
+        }
+    } else {
+        sign | ((norm_exp as u64) << 52) | (sig & 0x000f_ffff_ffff_ffff)
+    };
+    *flags_out = flags;
+    res_bits
+}
+
 /// C674x double-precision floating-point multiply (`MPYDP`).
-#[allow(clippy::too_many_lines)]
 pub(crate) fn fp_mpydp(a: u64, b: u64, rmode: u32, flags_out: &mut u32) -> u64 {
     let a_exp = ((a >> 52) & 0x7ff) as u32;
     let b_exp = ((b >> 52) & 0x7ff) as u32;
@@ -513,58 +578,60 @@ pub(crate) fn fp_mpydp(a: u64, b: u64, rmode: u32, flags_out: &mut u32) -> u64 {
     let ma = (1u64 << 52) | a_frac;
     let mb = (1u64 << 52) | b_frac;
     let (phi, plo) = mul64_u128(ma, mb);
-    let (mut norm_exp, mut sig, rem, half) = if (phi & (1u64 << 41)) != 0 {
-        (
-            (a_exp as i32) + (b_exp as i32) - 1022,
-            (phi << 11) | (plo >> 53),
-            plo & ((1u64 << 53) - 1),
-            1u64 << 52,
-        )
-    } else {
-        (
-            (a_exp as i32) + (b_exp as i32) - 1023,
-            (phi << 12) | (plo >> 52),
-            plo & ((1u64 << 52) - 1),
-            1u64 << 51,
-        )
-    };
-    if norm_exp <= 0 {
-        flags |= 0x180;
-        *flags_out = flags;
-        return if (rmode == 2 && sign == 0) || (rmode == 3 && sign != 0) {
-            sign | 0x0010_0000_0000_0000
-        } else {
-            sign
-        };
+    fp_mpydp_finish(a_exp, b_exp, sign, phi, plo, rmode, flags, flags_out)
+}
+
+/// `SPRUFE8B §4.2.14` 4-cycle phased `MPYDP` operand sampling:
+/// - E1: `(s1_lo, s2_lo) -> p_ll`
+/// - E2: `(s1_lo, s2_hi) -> p_lh`
+/// - E3: `(s1_hi, s2_lo) -> p_hl`
+/// - E4: `(s1_hi, s2_hi) -> p_hh`
+#[allow(clippy::too_many_arguments, clippy::similar_names)]
+pub(crate) fn fp_mpydp_phased(
+    a_lo_e1: u32,
+    a_lo_e2: u32,
+    a_hi_e3: u32,
+    a_hi_e4: u32,
+    b_lo_e1: u32,
+    b_hi_e2: u32,
+    b_lo_e3: u32,
+    b_hi_e4: u32,
+    rmode: u32,
+    flags_out: &mut u32,
+) -> u64 {
+    let a = (u64::from(a_hi_e4) << 32) | u64::from(a_lo_e2);
+    let b = (u64::from(b_hi_e4) << 32) | u64::from(b_lo_e3);
+
+    if a_lo_e1 == a_lo_e2 && a_hi_e3 == a_hi_e4 && b_lo_e1 == b_lo_e3 && b_hi_e2 == b_hi_e4 {
+        return fp_mpydp(a, b, rmode, flags_out);
     }
-    if rem != 0 {
-        flags |= 0x80;
-        let inc = match rmode {
-            0 => rem > half || (rem == half && (sig & 1) != 0),
-            2 => sign == 0,
-            3 => sign != 0,
-            _ => false,
-        };
-        if inc {
-            sig += 1;
-            if sig == (1u64 << 53) {
-                sig >>= 1;
-                norm_exp += 1;
-            }
-        }
+
+    let a_exp = ((a >> 52) & 0x7ff) as u32;
+    let b_exp = ((b >> 52) & 0x7ff) as u32;
+    if a_exp == 0 || a_exp == 2047 || b_exp == 0 || b_exp == 2047 {
+        return fp_mpydp(a, b, rmode, flags_out);
     }
-    let res_bits = if norm_exp >= 2047 {
-        flags |= 0xc0;
-        if rmode == 1 || (rmode == 2 && sign != 0) || (rmode == 3 && sign == 0) {
-            sign | 0x7fef_ffff_ffff_ffff
-        } else {
-            sign | 0x7ff0_0000_0000_0000
-        }
-    } else {
-        sign | ((norm_exp as u64) << 52) | (sig & 0x000f_ffff_ffff_ffff)
-    };
-    *flags_out = flags;
-    res_bits
+    let sign = (a ^ b) & 0x8000_0000_0000_0000;
+
+    let a_hi_e3_m = (1u64 << 20) | u64::from(a_hi_e3 & 0x000f_ffff);
+    let a_hi_e4_m = (1u64 << 20) | u64::from(a_hi_e4 & 0x000f_ffff);
+    let b_hi_e2_m = (1u64 << 20) | u64::from(b_hi_e2 & 0x000f_ffff);
+    let b_hi_e4_m = (1u64 << 20) | u64::from(b_hi_e4 & 0x000f_ffff);
+
+    let p_ll = u64::from(a_lo_e1) * u64::from(b_lo_e1);
+    let p_lh = u64::from(a_lo_e2) * b_hi_e2_m;
+    let p_hl = a_hi_e3_m * u64::from(b_lo_e3);
+    let p_hh = a_hi_e4_m * b_hi_e4_m;
+
+    let mid = p_lh.wrapping_add(p_hl);
+    let mid_carry = u64::from(mid < p_lh);
+    let plo = p_ll.wrapping_add(mid << 32);
+    let lo_carry = u64::from(plo < p_ll);
+    let phi = p_hh
+        .wrapping_add(mid >> 32)
+        .wrapping_add(mid_carry << 32)
+        .wrapping_add(lo_carry);
+    fp_mpydp_finish(a_exp, b_exp, sign, phi, plo, rmode, 0, flags_out)
 }
 
 /// C674x single×double->double floating-point multiply (`MPYSPDP`).
