@@ -16,6 +16,8 @@ mod tests;
 
 use alloc::boxed::Box;
 
+use crate::c674x::C674xStatus;
+use crate::dsp_board::{DSP_ADDR_ENTRY, DSP_CPU_HZ, DSP_MAX_GUARD_PCS, DspBoard};
 use crate::dsp_mock::DspMock;
 use crate::fram::{FRAM_PIN_CS, FRAM_PIN_MISO, FRAM_PIN_SCK, Fram};
 #[cfg(feature = "observer")]
@@ -88,6 +90,7 @@ const IO_PORTB: u32 = 0x00ff_ff4a;
 const IO_PORTF: u32 = 0x00ff_ff4e;
 const IO_PFDR: u32 = 0x00ff_ff5e;
 const IO_PORTI: u32 = 0x00ff_fba1;
+const IO_PIDR: u32 = 0x00ff_fba5;
 const IO_ADDRA: u32 = 0x00ff_ff90;
 const IO_ADCSR: u32 = 0x00ff_ffa0;
 const IO_WDT_WRITE: u32 = 0x00ff_ffa4;
@@ -229,6 +232,11 @@ pub enum BoardFault {
         main_status: H8sxStatus,
         /// `PANEL` CPU status at the fault point.
         panel_status: H8sxStatus,
+    },
+    /// The attached Tri-MCU `TMS320C6746` DSP core entered a fail-closed fault status.
+    DspFault {
+        /// DSP CPU status at the fault point.
+        status: C674xStatus,
     },
 }
 
@@ -1490,9 +1498,9 @@ fn rev_adc_for_swr10(m: &McuState, fwd_adc: u8, swr10: u8) -> u8 {
     raw.min(255) as u8
 }
 
-/// Complete dual-MCU FT-891 virtual board state (`Clone`-able for safe snapshots).
+/// Complete dual-/tri-MCU FT-891 virtual board state (`Clone`-able for dual-MCU snapshots).
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Board {
     /// `MAIN 01-10` H8SX/1653 CPU state.
     pub main_cpu: H8sxCpu,
@@ -1504,8 +1512,10 @@ pub struct Board {
     pub panel_mcu: McuState,
     /// 32 KiB Port F SPI Mode 3 FRAM.
     pub fram: Fram,
-    /// Virtual DSP `02-05` responder on `MAIN SCI2`.
+    /// Virtual DSP `02-05` responder on `MAIN SCI2` (also passive wire-tap in Tri-MCU mode).
     pub dsp_mock: DspMock,
+    /// Optional attached real `TMS320C6746` DSP board (`Some` => Tri-MCU mode).
+    pub dsp: Option<Box<DspBoard>>,
     /// Virtual FC-50 external tuner on `MAIN SCI6`.
     pub fc50: Fc50,
     /// Virtual ATAS-120A motorized whip antenna.
@@ -1586,6 +1596,78 @@ pub struct Board {
     pub panel_tpu3_pending: bool,
     /// Enable direct flash/RAM fast bus paths (default `true`; toggleable for tests).
     pub fast_bus_enabled: bool,
+
+    // Tri-MCU DSP synchronization state (used when `dsp` is `Some`)
+    /// Entry PC for attached real `C6746` DSP (default [`DSP_ADDR_ENTRY`]).
+    pub dsp_entry_pc: u32,
+    /// `true` while `MAIN PI7` (`DRST`) holds the DSP in reset.
+    pub dsp_in_reset: bool,
+    /// Remaining `0xf0` version reply bytes (`0..=2`) expected from real DSP.
+    pub dsp_f0_pending: u8,
+    /// `true` = `GP0[9]` high (RX unmuted) when key is up.
+    pub dsp_rx_unmuted: bool,
+    /// Remaining fine-grained DSP sync slices after UART/GPIO activity.
+    pub dsp_sync_slices: u8,
+    /// Exact cumulative 368.64 MHz DSP cycle target.
+    pub dsp_target_cycles: u64,
+}
+
+/// Clones the dual-MCU board state for safe snapshots (`dsp` is not cloned and resets to `None`).
+impl Clone for Board {
+    fn clone(&self) -> Self {
+        Self {
+            main_cpu: self.main_cpu.clone(),
+            panel_cpu: self.panel_cpu.clone(),
+            main_mcu: self.main_mcu.clone(),
+            panel_mcu: self.panel_mcu.clone(),
+            fram: self.fram.clone(),
+            dsp_mock: self.dsp_mock.clone(),
+            dsp: None,
+            fc50: self.fc50.clone(),
+            atas: self.atas.clone(),
+            main_sci5: self.main_sci5.clone(),
+            panel_sci4: self.panel_sci4.clone(),
+            main_sci2: self.main_sci2.clone(),
+            main_sci4: self.main_sci4.clone(),
+            main_sci6: self.main_sci6.clone(),
+            cat_out: self.cat_out,
+            cat_out_head: self.cat_out_head,
+            cat_out_tail: self.cat_out_tail,
+            cat_out_count: self.cat_out_count,
+            key_mask: self.key_mask,
+            mic_ptt: self.mic_ptt,
+            data_ptt: self.data_ptt,
+            cw_dot: self.cw_dot,
+            cw_dash: self.cw_dash,
+            tx_req: self.tx_req,
+            dc_power_good: self.dc_power_good,
+            enc1_count: self.enc1_count,
+            enc2_count: self.enc2_count,
+            enc3_count: self.enc3_count,
+            adc_alc: self.adc_alc,
+            adc_rev_power: self.adc_rev_power,
+            adc_fwd_power: self.adc_fwd_power,
+            adc_fm_smeter: self.adc_fm_smeter,
+            adc_id_current: self.adc_id_current,
+            adc_vdd: self.adc_vdd,
+            panel_adc_an0: self.panel_adc_an0,
+            rf_scope_enabled: self.rf_scope_enabled,
+            sim_ms: self.sim_ms,
+            main_insns_per_slice: self.main_insns_per_slice,
+            panel_insns_per_slice: self.panel_insns_per_slice,
+            slices_per_ms: self.slices_per_ms,
+            lcd_write_count: self.lcd_write_count,
+            main_tpu0_pending: self.main_tpu0_pending,
+            panel_tpu3_pending: self.panel_tpu3_pending,
+            fast_bus_enabled: self.fast_bus_enabled,
+            dsp_entry_pc: self.dsp_entry_pc,
+            dsp_in_reset: false,
+            dsp_f0_pending: 0,
+            dsp_rx_unmuted: self.dsp_rx_unmuted,
+            dsp_sync_slices: 0,
+            dsp_target_cycles: 0,
+        }
+    }
 }
 
 impl Default for Board {
@@ -1616,6 +1698,7 @@ impl Board {
             panel_mcu: McuState::zeroed(true),
             fram: Fram::new_zeroed(),
             dsp_mock: DspMock::new_zeroed(),
+            dsp: None,
             fc50: Fc50::zeroed(),
             atas: Atas::zeroed(),
             main_sci5: Sci::zeroed(),
@@ -1653,6 +1736,12 @@ impl Board {
             main_tpu0_pending: false,
             panel_tpu3_pending: false,
             fast_bus_enabled: true,
+            dsp_entry_pc: DSP_ADDR_ENTRY,
+            dsp_in_reset: false,
+            dsp_f0_pending: 0,
+            dsp_rx_unmuted: false,
+            dsp_sync_slices: 0,
+            dsp_target_cycles: 0,
         }
     }
 
@@ -1690,6 +1779,13 @@ impl Board {
         self.fram = Fram::new();
         self.fram.seed_power_on();
         self.dsp_mock = DspMock::new();
+        self.dsp = None;
+        self.dsp_entry_pc = DSP_ADDR_ENTRY;
+        self.dsp_in_reset = false;
+        self.dsp_f0_pending = 0;
+        self.dsp_rx_unmuted = true;
+        self.dsp_sync_slices = 0;
+        self.dsp_target_cycles = 0;
 
         self.main_sci5
             .init(0x00ff_f600, VEC_ERI5, VEC_RXI5, VEC_TXI5, IPR_OFF_SCI5, 0);
@@ -1772,6 +1868,79 @@ impl Board {
         self.panel_mcu.flash[n..].fill(0xff);
     }
 
+    /// Attaches a real `TMS320C6746` [`DspBoard`] for always-on Tri-MCU execution.
+    pub fn attach_dsp(&mut self, mut dsp: Box<DspBoard>) {
+        self.dsp_in_reset = false;
+        self.dsp_f0_pending = 0;
+        self.dsp_sync_slices = 0;
+        self.dsp_target_cycles = 0;
+        dsp.set_rx_unmuted(self.dsp_rx_unmuted);
+        self.dsp = Some(dsp);
+    }
+
+    /// Detaches any attached [`DspBoard`], returning the board cleanly to dual-MCU `dsp_mock` mode.
+    pub fn detach_dsp(&mut self) -> Option<Box<DspBoard>> {
+        self.dsp_in_reset = false;
+        self.dsp_f0_pending = 0;
+        self.dsp_sync_slices = 0;
+        self.dsp_target_cycles = 0;
+        self.dsp.take()
+    }
+
+    /// Loads a decoded DSP L2 binary (up to 256 KiB) into the attached [`DspBoard`].
+    ///
+    /// If `entry_pc == 0`, defaults to [`DSP_ADDR_ENTRY`] (`0x1181_6f00`).
+    /// Returns `false` if no DSP is attached or `buf` is empty.
+    pub fn load_dsp_bin(&mut self, buf: &[u8], entry_pc: u32) -> bool {
+        if buf.is_empty() {
+            return false;
+        }
+        let Some(dsp) = self.dsp.as_deref_mut() else {
+            return false;
+        };
+        dsp.load_l2(buf);
+        self.dsp_entry_pc = if entry_pc != 0 {
+            entry_pc
+        } else {
+            DSP_ADDR_ENTRY
+        };
+        self.dsp_in_reset = false;
+        self.dsp_reset_attached();
+        true
+    }
+
+    /// Decodes and loads a TI C674x boot-table (`.dat`) image into the attached [`DspBoard`].
+    ///
+    /// Returns `false` if no DSP is attached, `dat` is empty, or `.dat` validation fails.
+    pub fn load_dsp_dat(&mut self, dat: &[u8]) -> bool {
+        if dat.is_empty() {
+            return false;
+        }
+        let Some(dsp) = self.dsp.as_deref_mut() else {
+            return false;
+        };
+        let Some(entry_pc) = dsp.load_dat(dat) else {
+            return false;
+        };
+        self.dsp_entry_pc = entry_pc;
+        self.dsp_in_reset = false;
+        self.dsp_reset_attached();
+        true
+    }
+
+    fn dsp_reset_attached(&mut self) {
+        if let Some(dsp) = self.dsp.as_deref_mut() {
+            dsp_reset_attached_parts(
+                dsp,
+                self.dsp_entry_pc,
+                self.dsp_rx_unmuted,
+                &mut self.dsp_target_cycles,
+                &mut self.dsp_f0_pending,
+                &mut self.dsp_sync_slices,
+            );
+        }
+    }
+
     /// Resets both CPUs from vector `0` while preserving flash and FRAM data.
     pub fn reset(&mut self) {
         self.reset_state_before_cpu();
@@ -1825,6 +1994,13 @@ impl Board {
         self.dsp_mock.state.smeter_raw = saved_smeter_raw;
         self.dsp_mock.state.tx_comp_raw = saved_tx_comp_raw;
         self.dsp_mock.state.zerobeat_status = saved_zerobeat;
+        self.dsp_in_reset = false;
+        self.dsp_f0_pending = 0;
+        self.dsp_sync_slices = 0;
+        self.dsp_target_cycles = 0;
+        if self.dsp.is_some() {
+            self.dsp_reset_attached();
+        }
 
         self.main_sci5.reset();
         self.panel_sci4.reset();
@@ -1914,6 +2090,7 @@ impl Board {
         self.atas.swr10 = atas_compute_swr10(self.atas.pos_um, freq_hz, self.atas.min_swr10);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn pump_wires(&mut self) {
         let m_sci5_run = !self.main_mcu.mstp_sci5();
         let p_sci4_run = !self.panel_mcu.mstp_sci4();
@@ -1937,30 +2114,76 @@ impl Board {
                 }
             }
         }
-        // MAIN SCI2 <-> DSP mock
-        if m_sci2_run {
-            while let Some(b) = self.main_sci2.pop_tx() {
-                self.dsp_mock.rx_byte(b);
+        // MAIN SCI2 <-> DSP (always-on real C6746 DSP when attached, else dsp_mock)
+        if let Some(dsp) = self.dsp.as_deref_mut() {
+            if !dsp.state.tx_toggle_enabled {
+                let tx_active = (self.main_mcu.ram[(0x00ff_2011 - RAM_BASE) as usize] & 0x80) != 0
+                    || self.dsp_mock.state.tx_active != 0;
+                if tx_active {
+                    dsp.state.gpio_in01 &= !(1 << 28); // GP1[12] low = TX
+                } else {
+                    dsp.state.gpio_in01 |= 1 << 28; // GP1[12] high = RX
+                }
             }
-        }
-        if m_sci2_run
-            && self.dsp_mock.dvs_pending_valid()
-            && (self.main_sci2.scr & SCI_SCR_RE) != 0
-            && self.main_sci2.tx_count == 0
-            && !self.main_sci2.tx_busy
-            && !self.main_sci2.tdr_written
-            && self.main_sci2.rx_count == 0
-            && (self.main_sci2.ssr & SCI_SSR_RDRF) == 0
-        {
-            let expect_mode = self.main_mcu.ram[(0x00ff_2d43 - RAM_BASE) as usize];
-            let link_flags = self.main_mcu.ram[(0x00ff_202c - RAM_BASE) as usize];
-            if expect_mode == 0 && (link_flags & 0x18) == 0 {
-                let _ = self.dsp_mock.try_emit_async();
-            }
-        }
-        while let Some(b) = self.dsp_mock.pop_tx() {
+            let cw_keyed = self.cw_dot || self.cw_dash || self.tx_req;
+            dsp.set_rx_unmuted(self.dsp_rx_unmuted && !cw_keyed);
+
             if m_sci2_run {
-                let _ = self.main_sci2.push_rx(b);
+                while let Some(b) = self.main_sci2.pop_tx() {
+                    let was_link_ready = self.dsp_mock.state.link_ready;
+                    let was_rx_pos = self.dsp_mock.rx_pos();
+                    if !self.dsp_in_reset {
+                        dsp.uart_push_rx(b);
+                    }
+                    // Passive wire-tap into dsp_mock for telemetry/assertions; discard mock TX
+                    self.dsp_mock.rx_byte(b);
+                    self.dsp_mock.state.link_ready = was_link_ready;
+                    if was_rx_pos == 0 {
+                        self.dsp_f0_pending = if b == 0xf0 { 2 } else { 0 };
+                    }
+                    self.dsp_mock.clear_tx();
+                }
+            }
+            if !self.dsp_in_reset {
+                while let Some(b) = dsp.uart_pop_tx() {
+                    if self.dsp_f0_pending == 2 {
+                        self.dsp_mock.state.version_minor = b;
+                        self.dsp_f0_pending = 1;
+                    } else if self.dsp_f0_pending == 1 {
+                        self.dsp_mock.state.version_major = b;
+                        self.dsp_mock.state.link_ready = true;
+                        self.dsp_f0_pending = 0;
+                    }
+                    if m_sci2_run {
+                        let _ = self.main_sci2.push_rx(b);
+                    }
+                }
+            }
+        } else {
+            if m_sci2_run {
+                while let Some(b) = self.main_sci2.pop_tx() {
+                    self.dsp_mock.rx_byte(b);
+                }
+            }
+            if m_sci2_run
+                && self.dsp_mock.dvs_pending_valid()
+                && (self.main_sci2.scr & SCI_SCR_RE) != 0
+                && self.main_sci2.tx_count == 0
+                && !self.main_sci2.tx_busy
+                && !self.main_sci2.tdr_written
+                && self.main_sci2.rx_count == 0
+                && (self.main_sci2.ssr & SCI_SSR_RDRF) == 0
+            {
+                let expect_mode = self.main_mcu.ram[(0x00ff_2d43 - RAM_BASE) as usize];
+                let link_flags = self.main_mcu.ram[(0x00ff_202c - RAM_BASE) as usize];
+                if expect_mode == 0 && (link_flags & 0x18) == 0 {
+                    let _ = self.dsp_mock.try_emit_async();
+                }
+            }
+            while let Some(b) = self.dsp_mock.pop_tx() {
+                if m_sci2_run {
+                    let _ = self.main_sci2.push_rx(b);
+                }
             }
         }
 
@@ -1995,6 +2218,62 @@ impl Board {
                 let _ = self.main_sci6.push_rx(b);
             }
         }
+    }
+
+    fn step_dsp_slice(&mut self, s: u32, slices: u32) -> Result<(), BoardFault> {
+        if self.dsp_in_reset {
+            return Ok(());
+        }
+        let Some(dsp) = self.dsp.as_deref_mut() else {
+            return Ok(());
+        };
+        let dsp_per_ms = DSP_CPU_HZ / 1_000; // 368,640 cycles/ms
+        let dsp_slice =
+            dsp_per_ms / u64::from(slices) + u64::from(s < (dsp_per_ms % u64::from(slices)) as u32);
+        let mut need_sync = (s + 1 == slices)
+            || self.dsp_sync_slices > 0
+            || !dsp.state.reached_main
+            || dsp.state.stop_on_breakpoint
+            || self.dsp_f0_pending > 0
+            || dsp.state.uart_rx.count > 0
+            || dsp.state.uart_tx.count > 0
+            || dsp.state.uart_tx_busy;
+        if !self.main_mcu.mstp_sci2()
+            && (self.main_sci2.tx_count > 0 || self.main_sci2.tx_busy || self.main_sci2.tdr_written)
+        {
+            need_sync = true;
+            self.dsp_sync_slices = slices.min(255) as u8;
+        }
+        if !dsp.state.tx_toggle_enabled {
+            let tx_active = (self.main_mcu.ram[(0x00ff_2011 - RAM_BASE) as usize] & 0x80) != 0
+                || self.dsp_mock.state.tx_active != 0;
+            let want_gp12 = if tx_active { 0 } else { 1u32 << 28 };
+            if (dsp.state.gpio_in01 & (1 << 28)) != want_gp12 {
+                need_sync = true;
+            }
+        }
+        let cw_keyed = self.cw_dot || self.cw_dash || self.tx_req;
+        let want_gp09 = if self.dsp_rx_unmuted && !cw_keyed {
+            1u32 << 9
+        } else {
+            0
+        };
+        if (dsp.state.gpio_in01 & (1 << 9)) != want_gp09 {
+            need_sync = true;
+        }
+
+        self.dsp_target_cycles += dsp_slice;
+        if need_sync && dsp.cpu.cycle < self.dsp_target_cycles {
+            let delta = self.dsp_target_cycles - dsp.cpu.cycle;
+            let dsp_st = dsp.step_cycles(delta);
+            if dsp_st != C674xStatus::Ok && dsp_st != C674xStatus::Idle {
+                return Err(BoardFault::DspFault { status: dsp_st });
+            }
+        }
+        if self.dsp_sync_slices > 0 {
+            self.dsp_sync_slices -= 1;
+        }
+        Ok(())
     }
 
     fn latch_1ms_timers(&mut self, s: u32, slices: u32) {
@@ -2076,6 +2355,7 @@ impl Board {
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
                 }
+                self.step_dsp_slice(s, slices)?;
 
                 self.pump_wires();
                 self.service_main_scis(s);
@@ -2095,7 +2375,9 @@ impl Board {
 
             self.sim_ms += 1;
             self.fc50.tick_ms();
-            self.dsp_mock.tick_ms();
+            if self.dsp.is_none() {
+                self.dsp_mock.tick_ms();
+            }
             self.atas_tick_ms();
         }
         Ok(())
@@ -2198,6 +2480,7 @@ impl Board {
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
                 }
+                self.step_dsp_slice(s, slices)?;
 
                 self.pump_wires();
                 self.service_main_scis_observed(
@@ -2222,7 +2505,9 @@ impl Board {
 
             self.sim_ms += 1;
             self.fc50.tick_ms();
-            self.dsp_mock.tick_ms();
+            if self.dsp.is_none() {
+                self.dsp_mock.tick_ms();
+            }
             self.atas_tick_ms();
         }
         Ok(())
@@ -2958,6 +3243,9 @@ impl Board {
     ) {
         self.dsp_mock.state.smeter_raw = smeter_strength_to_dsp_raw(smeter_raw);
         self.dsp_mock.state.tx_comp_raw = tx_comp_raw;
+        if let Some(dsp) = self.dsp.as_deref_mut() {
+            dsp.state.mock_adc_sample = u32::from(smeter_raw) << 2;
+        }
         self.adc_fm_smeter = smeter_raw;
         self.adc_vdd = vdd_adc;
         self.adc_fwd_power = fwd_power_adc;
@@ -3099,6 +3387,12 @@ impl Board {
         self.panel_mcu.ram[(addr - RAM_BASE) as usize]
     }
 
+    /// Reads one byte from the attached DSP L2 RAM (`0x1180_0000..0x1184_0000`), or `0`.
+    #[must_use]
+    pub fn read_dsp_l2(&self, addr: u32) -> u8 {
+        self.dsp.as_deref().map_or(0, |d| d.read_l2(addr))
+    }
+
     /// Reads the raw stored byte in `MAIN`'s `io_ext` or `io` backing array (not a bus read).
     #[must_use]
     pub const fn main_io_shadow(&self, addr: u32) -> u8 {
@@ -3191,6 +3485,13 @@ impl Board {
                 rf_scope_enabled: self.rf_scope_enabled,
                 sim_ms: self.sim_ms,
                 fast_bus_enabled: self.fast_bus_enabled,
+                dsp: self.dsp.as_deref_mut(),
+                dsp_entry_pc: self.dsp_entry_pc,
+                dsp_in_reset: &mut self.dsp_in_reset,
+                dsp_f0_pending: &mut self.dsp_f0_pending,
+                dsp_rx_unmuted: self.dsp_rx_unmuted,
+                dsp_sync_slices: &mut self.dsp_sync_slices,
+                dsp_target_cycles: &mut self.dsp_target_cycles,
                 #[cfg(feature = "observer")]
                 fram_sink: None,
                 #[cfg(not(feature = "observer"))]
@@ -3231,6 +3532,13 @@ impl Board {
                 rf_scope_enabled: self.rf_scope_enabled,
                 sim_ms: self.sim_ms,
                 fast_bus_enabled: self.fast_bus_enabled,
+                dsp: self.dsp.as_deref_mut(),
+                dsp_entry_pc: self.dsp_entry_pc,
+                dsp_in_reset: &mut self.dsp_in_reset,
+                dsp_f0_pending: &mut self.dsp_f0_pending,
+                dsp_rx_unmuted: self.dsp_rx_unmuted,
+                dsp_sync_slices: &mut self.dsp_sync_slices,
+                dsp_target_cycles: &mut self.dsp_target_cycles,
                 fram_sink,
             },
         )
@@ -3253,6 +3561,52 @@ impl Board {
             },
         )
     }
+}
+
+fn dsp_reset_attached_parts(
+    d: &mut DspBoard,
+    entry_pc: u32,
+    rx_unmuted: bool,
+    target_cycles: &mut u64,
+    f0_pending: &mut u8,
+    sync_slices: &mut u8,
+) {
+    let guard_enabled = d.state.dvs_flash_guard;
+    let cfi_enabled = d.state.dvs_cfi_enabled;
+    let guard_pc_count = usize::from(d.state.dvs_writer_pc_count).min(DSP_MAX_GUARD_PCS);
+    let mut guard_pcs = [0u32; DSP_MAX_GUARD_PCS];
+    guard_pcs[..guard_pc_count].copy_from_slice(&d.state.dvs_writer_pcs[..guard_pc_count]);
+    let saved_audio = d.state.audio_handler.take();
+    let mock_adc = d.state.mock_adc_sample;
+    let t2_presc = d.state.timer2_prescale;
+    let tx_tog = d.state.tx_toggle_enabled;
+    let tx_s = d.state.tx_toggle_start_int5;
+    let tx_e = d.state.tx_toggle_end_int5;
+    let saved_aot_active = d.cpu.aot_active;
+    let saved_aot_code_page_mask = d.cpu.aot_code_page_mask;
+
+    d.reset();
+
+    d.cpu.aot_active = saved_aot_active;
+    d.cpu.aot_code_page_mask = saved_aot_code_page_mask;
+    d.cpu.pc = if entry_pc != 0 {
+        entry_pc
+    } else {
+        DSP_ADDR_ENTRY
+    };
+    d.set_dvs_writer_pcs(&guard_pcs[..guard_pc_count]);
+    d.set_dvs_flash_guard(guard_enabled);
+    d.set_dvs_cfi(cfi_enabled);
+    d.state.audio_handler = saved_audio;
+    d.set_rx_unmuted(rx_unmuted);
+    d.state.mock_adc_sample = mock_adc;
+    d.state.timer2_prescale = if t2_presc != 0 { t2_presc } else { 1 };
+    if tx_tog {
+        d.set_tx_toggle(tx_s, tx_e);
+    }
+    *target_cycles = 0;
+    *f0_pending = 0;
+    *sync_slices = 0;
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -3281,6 +3635,13 @@ struct MainBus<'a, 'f, 'o> {
     rf_scope_enabled: bool,
     sim_ms: u64,
     fast_bus_enabled: bool,
+    dsp: Option<&'a mut DspBoard>,
+    dsp_entry_pc: u32,
+    dsp_in_reset: &'a mut bool,
+    dsp_f0_pending: &'a mut u8,
+    dsp_rx_unmuted: bool,
+    dsp_sync_slices: &'a mut u8,
+    dsp_target_cycles: &'a mut u64,
     #[cfg(feature = "observer")]
     fram_sink: Option<&'f mut (dyn FnMut(FramObsEvent) + 'o)>,
     #[cfg(not(feature = "observer"))]
@@ -3404,11 +3765,36 @@ impl MainBus<'_, '_, '_> {
             } else if addr == IO_SCKCR_LO {
                 val &= 0x77;
             }
+            let prev_io = self.mcu.io[(addr - IO_BASE) as usize];
             self.mcu.io[(addr - IO_BASE) as usize] = val;
             match addr {
                 IO_INTCR => {
                     if let Some(c) = cpu {
                         c.intm = (val >> 4) & 0x03;
+                    }
+                }
+                IO_PIDR => {
+                    if let Some(dsp) = self.dsp.as_deref_mut() {
+                        let prev_drst = (prev_io & 0x80) != 0;
+                        let next_drst = (val & 0x80) != 0;
+                        if prev_drst && !next_drst {
+                            if dsp.cpu.cycle < *self.dsp_target_cycles {
+                                let delta = *self.dsp_target_cycles - dsp.cpu.cycle;
+                                let _ = dsp.step_cycles(delta);
+                            }
+                            *self.dsp_in_reset = true;
+                            *self.dsp_sync_slices = 0;
+                        } else if !prev_drst && next_drst && *self.dsp_in_reset {
+                            *self.dsp_in_reset = false;
+                            dsp_reset_attached_parts(
+                                dsp,
+                                self.dsp_entry_pc,
+                                self.dsp_rx_unmuted,
+                                self.dsp_target_cycles,
+                                self.dsp_f0_pending,
+                                self.dsp_sync_slices,
+                            );
+                        }
                     }
                 }
                 IO_PFDR => {

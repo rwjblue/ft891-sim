@@ -12,9 +12,9 @@ ft891_board = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f
 observer = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f" }
 h8sx_elf_run = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f" }
 ft891_api = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f" }
-c674x = { status = "pending", sha = "" }
-ft891_dsp_board = { status = "pending", sha = "" }
-c674x_run = { status = "pending", sha = "" }
+c674x = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f" }
+ft891_dsp_board = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f" }
+c674x_run = { status = "done", sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f" }
 wasm_api = { status = "pending", sha = "" }
 wasm_dsp_jit_bridge = { status = "pending", sha = "" }
 c674x_jit = { status = "pending", sha = "" }

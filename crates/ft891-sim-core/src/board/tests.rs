@@ -980,3 +980,226 @@ fn reset_preserves_dsp_sensor_inputs() {
     assert_eq!(b.dsp_mock.state.tx_comp_raw, 0x2c);
     assert_eq!(b.dsp_mock.state.zerobeat_status, 0x1234);
 }
+
+fn put_le32(buf: &mut [u8], off: usize, v: u32) {
+    buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+const fn dsp_enc_nop(count: u32) -> u32 {
+    ((count - 1) & 0xf) << 13
+}
+
+const fn dsp_enc_mvk_s(imm16: i16, dst: u32, side: u32) -> u32 {
+    ((dst & 31) << 23) | (((imm16 as u16) as u32) << 7) | 0x28 | ((side & 1) << 1)
+}
+
+const fn dsp_enc_mvkh_s(hi16: u16, dst: u32, side: u32) -> u32 {
+    ((dst & 31) << 23) | ((hi16 as u32) << 7) | 0x68 | ((side & 1) << 1)
+}
+
+const fn dsp_enc_ldw_d(base: u32, ucst5: u32, dst: u32, y: u32, s: u32) -> u32 {
+    ((dst & 31) << 23)
+        | ((base & 31) << 18)
+        | ((ucst5 & 31) << 13)
+        | (1 << 9)
+        | ((y & 1) << 7)
+        | 0x64
+        | ((s & 1) << 1)
+}
+
+const fn dsp_enc_stw_d(src: u32, base: u32, ucst5: u32, y: u32, s: u32) -> u32 {
+    ((src & 31) << 23)
+        | ((base & 31) << 18)
+        | ((ucst5 & 31) << 13)
+        | (1 << 9)
+        | ((y & 1) << 7)
+        | 0x74
+        | ((s & 1) << 1)
+}
+
+fn build_synthetic_dsp_uart_image(l2: &mut [u8]) {
+    l2.fill(0);
+    let mut off = 0x400usize;
+    // B0 = 0x01c42000 (UART0 base)
+    put_le32(l2, off, dsp_enc_mvk_s(0x2000, 0, 1));
+    off += 4;
+    put_le32(l2, off, dsp_enc_mvkh_s(0x01c4, 0, 1));
+    off += 4;
+    // B4 = 0x11800428 (poll loop address)
+    put_le32(l2, off, dsp_enc_mvk_s(0x0428, 4, 1));
+    off += 4;
+    put_le32(l2, off, dsp_enc_mvkh_s(0x1180, 4, 1));
+    off += 4;
+    // B5 = 0x11801000 (L2 scratch marker address)
+    put_le32(l2, off, dsp_enc_mvk_s(0x1000, 5, 1));
+    off += 4;
+    put_le32(l2, off, dsp_enc_mvkh_s(0x1180, 5, 1));
+    off += 4;
+    // A3 = 0x05 (minor version), A4 = 0x02 (major version)
+    put_le32(l2, off, dsp_enc_mvk_s(0x0005, 3, 0));
+    off += 4;
+    put_le32(l2, off, dsp_enc_mvk_s(0x0002, 4, 0));
+    off += 4;
+    put_le32(l2, off, dsp_enc_nop(1));
+    off += 4;
+    put_le32(l2, off, dsp_enc_nop(1));
+    off += 4;
+    assert_eq!(off, 0x428);
+
+    // poll_loop (0x11800428)
+    put_le32(l2, off, dsp_enc_ldw_d(0, 0, 1, 1, 0));
+    off += 4;
+    put_le32(l2, off, dsp_enc_nop(4));
+    off += 4;
+    put_le32(l2, off, (4 << 29) | (1 << 28) | 0x0010_0362);
+    off += 4;
+    put_le32(l2, off, dsp_enc_nop(5));
+    off += 4;
+    put_le32(l2, off, dsp_enc_stw_d(1, 5, 0, 1, 0));
+    off += 4;
+    put_le32(l2, off, dsp_enc_stw_d(3, 0, 0, 1, 0));
+    off += 4;
+    put_le32(l2, off, dsp_enc_stw_d(4, 0, 0, 1, 0));
+    off += 4;
+    put_le32(l2, off, 0x0010_0362);
+    off += 4;
+    put_le32(l2, off, dsp_enc_nop(5));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn tri_mcu_dsp_attach_uart_clock_and_dvs_guard() {
+    use crate::dsp_board::{DSP_L2_BASE, DspBoard, DspGuardTrip};
+
+    let mut b = new_test_board();
+    let mut main_rom = alloc::vec![0xffu8; 0x1000];
+    let mut panel_rom = alloc::vec![0xffu8; 0x1000];
+    let mut dsp_l2 = alloc::vec![0u8; 0x2000];
+
+    put_be32(&mut main_rom, 0x0000, 0x0000_0400);
+    put_be32(&mut panel_rom, 0x0000, 0x0000_0400);
+    // MAIN: sleep forever (tests drive SCI2 and PI7 directly)
+    main_rom[0x0400] = 0x01;
+    main_rom[0x0401] = 0x80;
+    main_rom[0x0402] = 0x5a;
+    main_rom[0x0403] = 0x00;
+    main_rom[0x0404] = 0x04;
+    main_rom[0x0405] = 0x00;
+    panel_rom[0x0400..0x0406].copy_from_slice(&main_rom[0x0400..0x0406]);
+
+    build_synthetic_dsp_uart_image(&mut dsp_l2);
+
+    // 1. Dual-MCU mode (dsp is None) stays untouched
+    assert!(b.dsp.is_none());
+    b.load_main_flash(&main_rom);
+    b.load_panel_flash(&panel_rom);
+    b.reset();
+    b.main_bus_write8(0x00ff_ff62, 0x30); // SCR_2 TE|RE
+    b.main_bus_write8(0x00ff_ff63, 0xf0); // TDR_2 = 0xf0
+    b.main_bus_write8(0x00ff_ff64, 0x00); // clear TDRE
+    assert!(b.step_ms(1).is_ok());
+    assert!(b.dsp_mock.state.link_ready);
+
+    // 2. Attach real C6746 DSP and load synthetic L2 binary
+    b.attach_dsp(DspBoard::new_boxed());
+    assert!(b.dsp.is_some());
+    assert!(b.load_dsp_bin(&dsp_l2, DSP_L2_BASE + 0x400));
+    b.reset();
+    assert!(!b.dsp_mock.state.link_ready);
+    assert_eq!(b.dsp.as_deref().unwrap().cpu.pc, DSP_L2_BASE + 0x400);
+
+    // Step 10 ms at non-power-of-two slices_per_ms=7 and verify exact 368.64 MHz pacing
+    b.slices_per_ms = 7;
+    assert!(b.step_ms(10).is_ok());
+    assert_eq!(b.sim_ms, 10);
+    assert_eq!(b.dsp_target_cycles, 10 * 368_640);
+    let dsp_cycle = b.dsp.as_deref().unwrap().cpu.cycle;
+    assert!(dsp_cycle >= 10 * 368_640);
+    assert!(dsp_cycle - (10 * 368_640) < 64);
+
+    // 3. MAIN SCI2 -> real DSP UART0 -> MAIN SCI2 handshake
+    b.main_bus_write8(0x00ff_ff62, 0x30); // SCR_2 TE|RE
+    b.main_bus_write8(0x00ff_ff63, 0xf0); // TDR_2 = 0xf0
+    b.main_bus_write8(0x00ff_ff64, 0x00); // clear TDRE
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.dsp.as_deref().unwrap().state.uart_rx_count, 1);
+    assert_eq!(b.dsp.as_deref().unwrap().state.uart_tx_count, 2);
+    assert_eq!(b.read_dsp_l2(DSP_L2_BASE + 0x1000), 0xf0);
+    // MAIN SCI2 should have received [0x05, 0x02] from the real DSP
+    assert_ne!(b.main_sci2.ssr & 0x40, 0);
+    assert_eq!(b.main_sci2.rdr, 0x05);
+    assert_eq!(b.main_sci2.rx_count, 1);
+    assert_eq!(b.main_sci2.rx_fifo[usize::from(b.main_sci2.rx_head)], 0x02);
+    assert!(b.dsp_mock.state.link_ready);
+    assert_eq!(b.dsp_mock.state.version_minor, 0x05);
+    assert_eq!(b.dsp_mock.state.version_major, 0x02);
+
+    // 4. PI7 (DRST, 0xfffba5 bit 7) falling/rising edge holds and resets DSP
+    b.main_mcu.io[(0x00ff_fba5 - IO_BASE) as usize] = 0x80; // start high
+    b.main_bus_write8(0x00ff_fba5, 0x00); // assert DRST low
+    assert!(b.dsp_in_reset);
+    let cyc_held = b.dsp.as_deref().unwrap().cpu.cycle;
+    assert!(b.step_ms(2).is_ok());
+    assert_eq!(b.dsp.as_deref().unwrap().cpu.cycle, cyc_held);
+    b.main_bus_write8(0x00ff_fba5, 0x80); // release DRST high
+    assert!(!b.dsp_in_reset);
+    assert_eq!(b.dsp.as_deref().unwrap().cpu.pc, DSP_L2_BASE + 0x400);
+    assert_eq!(b.dsp.as_deref().unwrap().cpu.cycle, 0);
+
+    // 5. Freestanding TI boot-table (.dat) loader: valid + corrupt rejection
+    {
+        let mut dat = [0u8; 32];
+        put_le32(&mut dat, 0, 32); // file_length = 32 bytes
+        put_le32(&mut dat, 8, DSP_L2_BASE + 0x400); // entry PC
+        put_le32(&mut dat, 12, 8); // section size = 8 bytes
+        put_le32(&mut dat, 16, DSP_L2_BASE + 0x400); // section addr
+        put_le32(&mut dat, 20, dsp_enc_nop(1));
+        put_le32(&mut dat, 24, 0x0001_e000); // IDLE
+        put_le32(&mut dat, 28, 0); // terminator
+        let sum: u32 = dat[8..32]
+            .iter()
+            .fold(0u32, |acc, &x| acc.wrapping_add(u32::from(x)));
+        put_le32(&mut dat, 4, sum);
+        assert!(b.load_dsp_dat(&dat));
+        assert_eq!(b.dsp_entry_pc, DSP_L2_BASE + 0x400);
+        assert_eq!(b.dsp.as_deref().unwrap().cpu.pc, DSP_L2_BASE + 0x400);
+        // Corrupt .dat (bad checksum) must fail
+        dat[20] ^= 0x01;
+        assert!(!b.load_dsp_dat(&dat));
+    }
+
+    // 6. DVS NOR / EMIFA fail-loudly guard trips Board::step_ms == Err in Tri-MCU mode
+    dsp_l2.fill(0);
+    {
+        let mut off = 0x400usize;
+        // B0 = 0x62000000 (EMIFA CS3 DVS NOR); A0 = 0x00aa; STW A0, *+B0[0]
+        put_le32(&mut dsp_l2, off, dsp_enc_mvk_s(0x0000, 0, 1));
+        off += 4;
+        put_le32(&mut dsp_l2, off, dsp_enc_mvkh_s(0x6200, 0, 1));
+        off += 4;
+        put_le32(&mut dsp_l2, off, dsp_enc_mvk_s(0x00aa, 0, 0));
+        off += 4;
+        put_le32(&mut dsp_l2, off, dsp_enc_stw_d(0, 0, 0, 1, 0));
+        off += 4;
+        put_le32(&mut dsp_l2, off, 0x0001_e000);
+    }
+    assert!(b.load_dsp_bin(&dsp_l2, DSP_L2_BASE + 0x400));
+    b.reset();
+    assert_eq!(
+        b.step_ms(1),
+        Err(BoardFault::DspFault {
+            status: C674xStatus::FaultFlashWrite,
+        })
+    );
+    assert_eq!(
+        b.dsp.as_deref().unwrap().state.dvs_guard_trip,
+        DspGuardTrip::EmifaNor
+    );
+    assert_eq!(b.dsp.as_deref().unwrap().state.emifa_writes, 1);
+
+    // 7. Detach DSP returns board cleanly to dual-MCU mock mode
+    let _detached = b.detach_dsp();
+    assert!(b.dsp.is_none());
+    b.reset();
+    assert!(b.step_ms(1).is_ok());
+}
