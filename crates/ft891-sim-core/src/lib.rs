@@ -1,17 +1,32 @@
 //! Clean-room `#![no_std]` Rust simulator core for the Yaesu FT-891.
 //!
 //! Covers the dual `H8SX/1653` processors (`MAIN 01-10` and `PANEL 01-01`),
-//! SPI Mode 3 FRAM, DSP `02-05` responder, optional `TMS320C6746` DSP core
-//! and peripheral board, and feature-gated execution observers.
+//! SPI Mode 3 FRAM, DSP `02-05` responder, dual-MCU board peripherals, and
+//! feature-gated execution observers.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "alloc")]
 extern crate alloc;
+
+pub mod board;
+pub mod dsp_mock;
+pub mod fram;
+pub mod h8sx;
 
 /// Upstream `ft-891-firmware-study` C99 parity baseline revision.
 pub const PORT_BASE_SHA: &str = "e95127d25f6bb15cf39d452155be52cb738a5b1f";
+
+/// Allocates a fixed-size byte array directly on the heap without placing a
+/// large temporary on the stack in debug builds.
+#[inline]
+pub(crate) fn alloc_byte_array<const N: usize>(fill: u8) -> alloc::boxed::Box<[u8; N]> {
+    let slice: alloc::boxed::Box<[u8]> = alloc::vec![fill; N].into_boxed_slice();
+    match slice.try_into() {
+        Ok(arr) => arr,
+        Err(_) => unreachable!("vec![fill; N] always has length N"),
+    }
+}
 
 #[cfg(test)]
 mod tests {

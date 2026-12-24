@@ -6,6 +6,82 @@
 use core::cell::UnsafeCell;
 
 #[cfg(target_arch = "wasm32")]
+mod wasm_alloc {
+    use core::alloc::{GlobalAlloc, Layout};
+    use core::cell::Cell;
+
+    const PAGE_SIZE: usize = 65_536;
+
+    /// Minimal single-threaded bump allocator backed by WebAssembly linear memory.
+    ///
+    /// `ft891sim.wasm` allocates its long-lived board/DSP buffers once at init
+    /// and never churns the heap on the hot execution path.
+    struct WasmBumpAlloc {
+        next: Cell<usize>,
+        end: Cell<usize>,
+    }
+
+    // SAFETY: `ft891sim.wasm` runs inside a single-threaded WASM instance.
+    unsafe impl Sync for WasmBumpAlloc {}
+
+    unsafe impl GlobalAlloc for WasmBumpAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let align = layout.align().max(8);
+            let size = layout.size();
+            let mut cur = self.next.get();
+            let mut end = self.end.get();
+            if cur == 0 {
+                // Lazily claim the initial growth frontier.
+                let base_pages = core::arch::wasm32::memory_size(0);
+                cur = base_pages.saturating_mul(PAGE_SIZE);
+                end = cur;
+            }
+            let aligned = (cur + align - 1) & !(align - 1);
+            let Some(new_next) = aligned.checked_add(size) else {
+                return core::ptr::null_mut();
+            };
+            if new_next > end {
+                let need = new_next - end;
+                let pages = need.div_ceil(PAGE_SIZE);
+                let prev = core::arch::wasm32::memory_grow(0, pages);
+                if prev == usize::MAX {
+                    return core::ptr::null_mut();
+                }
+                let grown_base = prev.saturating_mul(PAGE_SIZE);
+                let grown_end = grown_base.saturating_add(pages.saturating_mul(PAGE_SIZE));
+                if grown_base > end {
+                    // External memory growth created a gap; restart inside the new slab.
+                    let re_aligned = (grown_base + align - 1) & !(align - 1);
+                    let Some(re_next) = re_aligned.checked_add(size) else {
+                        return core::ptr::null_mut();
+                    };
+                    if re_next > grown_end {
+                        return core::ptr::null_mut();
+                    }
+                    self.next.set(re_next);
+                    self.end.set(grown_end);
+                    return re_aligned as *mut u8;
+                }
+                end = grown_end;
+                self.end.set(end);
+            }
+            self.next.set(new_next);
+            aligned as *mut u8
+        }
+
+        unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
+            // Long-lived simulator allocations live for the lifetime of the WASM instance.
+        }
+    }
+
+    #[global_allocator]
+    static ALLOC: WasmBumpAlloc = WasmBumpAlloc {
+        next: Cell::new(0),
+        end: Cell::new(0),
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     core::arch::wasm32::unreachable()
