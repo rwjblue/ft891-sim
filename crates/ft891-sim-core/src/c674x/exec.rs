@@ -224,15 +224,13 @@ pub(crate) fn cache_check_l2_write<B: C674xBus + ?Sized>(
             cache.invalidate();
         }
     }
-    if cpu.aot_active != 0 {
-        let hit0 =
-            pg0 < 512 && (cpu.aot_code_page_mask[(pg0 >> 6) as usize] & (1u64 << (pg0 & 63))) != 0;
-        let hit1 = pg1 != pg0
-            && pg1 < 512
-            && (cpu.aot_code_page_mask[(pg1 >> 6) as usize] & (1u64 << (pg1 & 63))) != 0;
-        if hit0 || hit1 {
-            bus.aot_check_l2_write(cpu, off, size);
-        }
+    let hit0 =
+        pg0 < 512 && (cpu.aot_code_page_mask[(pg0 >> 6) as usize] & (1u64 << (pg0 & 63))) != 0;
+    let hit1 = pg1 != pg0
+        && pg1 < 512
+        && (cpu.aot_code_page_mask[(pg1 >> 6) as usize] & (1u64 << (pg1 & 63))) != 0;
+    if hit0 || hit1 {
+        bus.aot_check_l2_write(cpu, off, size);
     }
 }
 
