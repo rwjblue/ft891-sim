@@ -1,4 +1,4 @@
-//! Ported dual-MCU unit tests from `ft-891-firmware-study/sim/tests/board_test.c`.
+//! Dual-MCU and Tri-MCU [`Board`] unit tests.
 
 extern crate std;
 
@@ -959,14 +959,14 @@ fn mstpcr_module_stop_gating() {
 }
 
 #[test]
-fn reset_resets_dsp_mock_runtime_like_c99() {
+fn reset_resets_dsp_mock_runtime_defaults() {
     let mut b = new_test_board();
     assert_eq!(b.adc_fm_smeter, 53);
     assert_eq!(b.dsp_mock.state.smeter_raw, smeter_strength_to_dsp_raw(53));
 
-    // Board::reset() matches C99 ft891_board_reset() -> ft891_dsp_reset_runtime() ->
-    // ft891_dsp_init(), resetting smeter_raw to 0x20, tx_comp_raw to 0, and
-    // zerobeat_status to 0 while preserving host ADC meter inputs.
+    // Board::reset() resets dsp_mock runtime state to its defaults
+    // (smeter_raw = 0x20, tx_comp_raw = 0, zerobeat_status = 0) while
+    // preserving host ADC meter inputs.
     b.reset();
     assert_eq!(b.dsp_mock.state.smeter_raw, 0x20);
     assert_eq!(b.dsp_mock.state.tx_comp_raw, 0);

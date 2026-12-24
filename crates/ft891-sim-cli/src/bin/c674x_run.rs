@@ -1,12 +1,11 @@
 //! Native CLI runner for the FT-891 TMS320C6746 DSP system emulator.
 //!
-//! Clean-room Rust port of `ft-891-firmware-study/sim/c674x_run.c`. Loads a
-//! decoded 256 KiB DSP L2 RAM binary, runs the `ft891-sim-core` C674x CPU +
-//! peripheral board model, supports RIFF WAV audio injection/capture, timed
-//! UART0 command injection, strict 368.64 MHz CPU-budget profiling, and
+//! Loads a decoded 256 KiB DSP L2 RAM binary, runs the `ft891-sim-core` C674x
+//! CPU + peripheral board model, supports RIFF WAV audio injection/capture,
+//! timed UART0 command injection, strict 368.64 MHz CPU-budget profiling, and
 //! fail-loudly DVS NOR flash safety guards.
 //!
-//! Emits all 37 JSON metrics fields plus the structured `profile` object and
+//! Emits 43 top-level JSON keys including the structured `profile` object and
 //! `dvs_flash_guard` / `timed_cmds_injected` telemetry.
 
 use std::env;
@@ -794,8 +793,8 @@ fn usage(prog: &str) {
          \x20 --allow-dvs-flash       Disable DVS NOR/writer/state fail-loudly guards (SBL stays guarded)\n\
          \x20 --aot                   Enable native JIT accelerator (default on supported hosts)\n\
          \x20 --no-aot                Disable native JIT accelerator (use Rust interpreter)\n\
-         \x20 --aot-cache-dir <dir>   Accepted for CLI compatibility with C c674x_run\n\
-         \x20 --aot-cc <cc>           Accepted for CLI compatibility with C c674x_run\n\
+         \x20 --aot-cache-dir <dir>   Compatibility no-op (Cranelift JIT compiles in memory)\n\
+         \x20 --aot-cc <cc>           Compatibility no-op (Cranelift JIT compiles in memory)\n\
          \x20 --aot-verbose           Log JIT status to stderr\n\
          \x20 --patch-name <id>       Record applied patch ID in JSON report (repeatable)\n\
          \x20 --out-json <path>       Write JSON metrics report to path (default stdout)\n"

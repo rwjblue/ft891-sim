@@ -1,8 +1,7 @@
 //! Freestanding `wasm32-unknown-unknown` entry points and indirect-table JIT bridge
 //! for `ft891sim.wasm`.
 //!
-//! Clean-room Rust port of `sim/wasm/wasm_api.c` and `sim/wasm/wasm_dsp_jit_bridge.c`,
-//! hosting 2 independent dual-MCU FT-891 radio slots (`0 = Stock`, `1 = Patched`) and
+//! Hosts 2 independent dual-MCU FT-891 radio slots (`0 = Stock`, `1 = Patched`) and
 //! 1 pointer-stable shared `TMS320C6746` DSP board in linear memory with zero libc
 //! runtime dependencies.
 
@@ -242,7 +241,6 @@ pub(crate) unsafe fn dsp_board_mut() -> &'static mut DspBoard {
 /// Returns the number of hosted dual-MCU radio slots (`2`: `0 = Stock`, `1 = Patched`).
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_slot_count() -> u32 {
-    let _ = ft891_sim_core::PORT_BASE_SHA;
     WASM_NUM_SLOTS as u32
 }
 

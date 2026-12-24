@@ -1,7 +1,7 @@
-//! Flat C ABI (`libft891sim`) matching `ft-891-firmware-study/sim/core/ft891_api.h`.
+//! Flat C ABI (`libft891sim`) for native C and Python `ctypes` frontends.
 //!
-//! Exports every `FT891_API` function and `#[repr(C)]` struct layout for native
-//! frontends (Python `ctypes` bindings, scripted test runners, and C callers).
+//! Exports the `ft891_sim_*` C functions and `#[repr(C)]` struct layouts for
+//! dual- and Tri-MCU simulation, scripted test runners, and C / `ctypes` callers.
 
 // Flat C ABI entry points accept raw pointers from C/ctypes callers and check
 // for null before every scoped `unsafe` dereference.
@@ -346,8 +346,6 @@ impl Ft891Sim {
 /// Returns the native observer ABI version exported by this library.
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_abi_version() -> u32 {
-    let _ = ft891_sim_core::PORT_BASE_SHA;
-    let _ = ft891_sim_jit::jit_supported();
     FT891_SIM_OBS_ABI_VERSION
 }
 

@@ -1,10 +1,9 @@
 //! Clean-room Rust ELF32-H8300 runner for the `H8SX/1653` CPU core.
 //!
-//! Implements the same CLI surface as `h8300-elf-run --h8300sx <elf>` and the
-//! upstream C99 `sim/tools/h8sx_elf_run.c` runner (including magic syscall
-//! `0xc7` `write()`, the `sleep` `r1=0xdead`/`r2=0xbeef` exit-code convention,
-//! `--strict`, `--stack-floor`, `--watch-cycles-int`, `--watch-pc-int`, and
-//! opt-in `--observe`/`--events` NDJSON execution tracing).
+//! Implements the `h8300-elf-run --h8300sx <elf>` CLI surface (including magic
+//! syscall `0xc7` `write()`, the `sleep` `r1=0xdead`/`r2=0xbeef` exit-code
+//! convention, `--strict`, `--stack-floor`, `--watch-cycles-int`,
+//! `--watch-pc-int`, and opt-in `--observe`/`--events` NDJSON execution tracing).
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -1045,7 +1044,6 @@ fn run_cli(args: &[OsString]) -> i32 {
 }
 
 fn main() -> ExitCode {
-    let _ = ft891_sim_jit::jit_supported();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let code = run_cli(&args);
     ExitCode::from((code & 0xff) as u8)

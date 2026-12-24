@@ -3,13 +3,14 @@ rust = "1.100.1"
 node = "24.24.0"
 
 [tasks.check]
-description = "Run formatting, no_std checks, clippy, workspace tests, and WASM build/spike"
+description = "Run formatting, no_std checks, clippy, rustdoc, workspace tests, and WASM build/test"
 run = """
 set -euo pipefail
 cargo fmt --all -- --check
 cargo check --no-default-features -p ft891-sim-core
 cargo check --no-default-features --features wasm-slim -p ft891-sim-core
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace
 mise run test-wasm
 """
@@ -33,13 +34,4 @@ run = """
 set -euo pipefail
 mise run build-wasm
 node tests/wasm_table_spike.mjs dist/ft891sim.wasm
-"""
-
-[tasks.sync-diff]
-description = "Show upstream C simulator commits in ft-891-firmware-study since PORT_BASE.toml"
-run = """
-set -euo pipefail
-STUDY="${FT891_STUDY_DIR:-../ft-891-firmware-study}"
-BASE="$(python3 -c 'import tomllib; print(tomllib.load(open("PORT_BASE.toml", "rb"))["base_sha"])')"
-git -C "$STUDY" log --oneline "$BASE..HEAD" -- sim/core/ sim/wasm/ sim/c674x_run.c sim/tools/
 """

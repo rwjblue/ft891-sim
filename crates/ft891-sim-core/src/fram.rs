@@ -1,7 +1,8 @@
 //! Virtual 32 KiB SPI FRAM (Mode 3, bit-banged on MAIN Port F) for the FT-891
 //! virtual radio simulator.
 //!
-//! Clean-room `#![no_std]` Rust port of `ft-891-firmware-study/sim/core/fram.c`.
+//! Clean-room `#![no_std]` model of the 32 KiB Port F SPI Mode 3 FRAM storage
+//! and write-protection state machine.
 
 use alloc::boxed::Box;
 
@@ -174,7 +175,7 @@ pub enum FramObsKind {
 
 #[cfg(feature = "observer")]
 impl FramObsKind {
-    /// Return the wire numeric discriminant matching C99 `enum ft891_fram_event_kind`.
+    /// Return the numeric wire discriminant for this observer event kind.
     pub const fn as_u8(self) -> u8 {
         self as u8
     }

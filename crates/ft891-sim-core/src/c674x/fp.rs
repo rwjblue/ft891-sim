@@ -27,8 +27,8 @@ pub(crate) const fn sext40(v: u64) -> i64 {
 
 /// Freestanding IEEE-754 double-precision square root (positive finite input).
 ///
-/// Uses exact binary-exponent halving + 8 Newton-Raphson iterations to full
-/// 53-bit precision, matching `c674x.c`'s `c674x_sqrt_dp` bit-for-bit.
+/// Uses exact binary-exponent halving + 8 Newton-Raphson iterations to compute
+/// an exact IEEE-754 double-precision (53-bit) square root.
 #[allow(clippy::manual_midpoint)]
 pub(crate) fn sqrt_dp(x: f64) -> f64 {
     if x <= 0.0 {

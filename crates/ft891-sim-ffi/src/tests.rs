@@ -14,7 +14,7 @@ use crate::snapshot::{
 };
 use crate::*;
 
-// --- Synthetic H8SX instruction encoders matching test_radiosim_observer.py ---
+// --- Synthetic H8SX instruction encoders ---
 
 fn mov_l_imm(reg: u8, val: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(6);

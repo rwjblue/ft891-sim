@@ -1,4 +1,5 @@
-//! Dual-MCU virtual Yaesu FT-891 board (`MAIN 01-10` + `PANEL 01-01`).
+//! Dual- and Tri-MCU virtual Yaesu FT-891 board (`MAIN 01-10` + `PANEL 01-01`,
+//! with optional `TMS320C6746` DSP).
 //!
 //! Wires two `H8SX/1653` CPUs, 32 KiB Port F SPI Mode 3 FRAM, virtual DSP
 //! `02-05` responder on `MAIN SCI2`, `MAIN SCI5 <-> PANEL SCI4` wire link,
@@ -8,8 +9,12 @@
 //! channels, front-panel keys/encoders/LEDs, PTT/CW/power pins, and PANEL's
 //! 160x48 LCD framebuffer.
 //!
-//! Clean-room `#![no_std]` + `#![forbid(unsafe_code)]` Rust port of
-//! `ft-891-firmware-study/sim/core/ft891_board.{h,c}`.
+//! Optionally attaches a full `TMS320C6746` [`DspBoard`] via
+//! [`Board::attach_dsp`], [`Board::load_dsp_bin`], or [`Board::load_dsp_dat`]
+//! for Tri-MCU execution with live `MAIN SCI2 <-> DSP UART0` byte streaming
+//! and `DRST` reset control.
+//!
+//! Clean-room `#![no_std]` + `#![forbid(unsafe_code)]` board implementation.
 
 #[cfg(test)]
 mod tests;
@@ -1609,8 +1614,7 @@ impl Board {
     }
 
     /// Initializes the board in place with erased flash (`0xff`), power-on-seeded
-    /// FRAM, default ~13.8 V analog inputs, and stock clock settings (matches C
-    /// `ft891_board_init`).
+    /// FRAM, default ~13.8 V analog inputs, and stock clock settings.
     pub fn init_in_place(&mut self) {
         self.main_cpu = H8sxCpu::new();
         self.panel_cpu = H8sxCpu::new();
@@ -1822,7 +1826,8 @@ impl Board {
         }
     }
 
-    /// Resets both CPUs from vector `0` while preserving flash and FRAM data.
+    /// Resets both H8SX CPUs from vector `0`, `dsp_mock` runtime state, and any
+    /// attached [`DspBoard`] while preserving flash and FRAM data.
     pub fn reset(&mut self) {
         self.reset_state_before_cpu();
         {
@@ -1835,7 +1840,8 @@ impl Board {
         }
     }
 
-    /// Resets both CPUs with optional execution observation.
+    /// Resets both H8SX CPUs, `dsp_mock` runtime state, and any attached
+    /// [`DspBoard`] with optional execution observation.
     #[cfg(feature = "observer")]
     pub fn reset_observed<'s>(
         &mut self,
@@ -2263,7 +2269,8 @@ impl Board {
         }
     }
 
-    /// Advances the dual-MCU simulation by `ms` virtual milliseconds.
+    /// Advances the dual-MCU (and any attached Tri-MCU [`DspBoard`]) simulation
+    /// by `ms` virtual milliseconds.
     pub fn step_ms(&mut self, ms: u32) -> Result<(), BoardFault> {
         self.step_ms_with_dsp_aot(ms, None)
     }
@@ -2297,7 +2304,7 @@ impl Board {
         self.main_mcu.wdt_end_slice(&mut self.main_cpu, boundary)
     }
 
-    /// Latches one 1 ms `MAIN` TPU0 timer tick (matching `latch_1ms_timers(&board, 0, 1)`).
+    /// Latches one 1 ms `MAIN` TPU0 tick at slice 0 of 1.
     pub fn latch_main_tpu0_1ms(&mut self) {
         self.main_mcu
             .latch_tpu_tick(0x01, IO_TIER_0, 0, 1, &mut self.main_tpu0_pending);

@@ -1,5 +1,5 @@
 //! Offline unit, differential parity, and throughput tests for the Cranelift
-//! C674x JIT accelerator, porting all 9 suites from `sim/tests/c674x_aot_test.c`.
+//! C674x JIT accelerator (9 test suites).
 //!
 //! 100% synthetic machine code — zero stock firmware. Every scenario runs on
 //! both the Rust interpreter and the Cranelift JIT and asserts bit-exact
@@ -19,7 +19,7 @@ use crate::{C674xJit, JitBusWrapper, JitOptions, JitStats, jit_supported};
 const L2_BASE: u32 = DSP_L2_BASE;
 const L2_SIZE: usize = DSP_L2_SIZE;
 
-// ---- Minimal C674x 32-bit Instruction Encoders (ported from c674x_aot_test.c) ----
+// ---- Minimal C674x 32-bit Instruction Encoders ----
 
 const fn enc_nop(count: u32, p: bool) -> u32 {
     (((count - 1) & 0xf) << 13) | if p { 1 } else { 0 }

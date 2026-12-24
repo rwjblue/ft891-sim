@@ -1,8 +1,8 @@
-//! Clean-room freestanding Rust port of `sim/wasm/wasm_dsp_jit_bridge.c`.
+//! Freestanding WebAssembly DSP JIT bridge for `ft891sim.wasm`.
 //!
 //! Exports packet/SPLOOP discovery, double-buffered SMC invalidation tables,
 //! `__indirect_function_table` slot access, exact `#[repr(C)]` struct offsets
-//! for `site/web/c674x_wasm_jit.js`, and all 18 direct WASM-to-WASM `rt_*`
+//! for the browser WebAssembly JIT host, and all 18 direct WASM-to-WASM `rt_*`
 //! runtime helpers.
 
 use core::cell::{Cell, UnsafeCell};
@@ -28,7 +28,7 @@ const DISC_Q_CAP: usize = 8192;
 const DISC_HW_MASK_W: usize = L2_HW_COUNT / 64;
 
 /// Compact discovered execute-packet record read directly from linear memory by
-/// `site/web/c674x_wasm_jit.js` (exact 20-byte `#[repr(C)]` layout).
+/// the JS JIT bytecode emitter (exact 20-byte `#[repr(C)]` layout).
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct JitPktRec {
@@ -128,7 +128,7 @@ const ZERO_SPLOOP_TPL: C674xSploopTpl = C674xSploopTpl {
     cycles: [ZERO_LOOP_CYCLE; LOOP_MAX_CYC],
 };
 
-/// Function signature installed into `__indirect_function_table` by `c674x_wasm_jit.js`.
+/// Function signature installed into `__indirect_function_table` by the browser WebAssembly JIT host.
 type AotRunFn = extern "C" fn(*mut C674xCpu, u64) -> i32;
 
 extern "C" fn aot_stub_fn(_cpu: *mut C674xCpu, _cycle_limit: u64) -> i32 {
@@ -258,7 +258,7 @@ pub(crate) fn aot_invalidate_cpu(cpu: &mut C674xCpu) {
 }
 
 /// Invalidates AOT state if either active or staged SMC watch is armed (used on
-/// DSP image reload to mirror C `c674x_cache_invalidate`).
+/// DSP image reload alongside [`C674xCpu::cache_invalidate`]).
 pub(crate) fn aot_invalidate_if_armed(cpu: &mut C674xCpu) {
     // SAFETY: single-threaded WASM runtime.
     let armed = unsafe {
@@ -845,7 +845,7 @@ fn mark_target_pc(bridge: &mut JitBridgeState, pc: u32) {
 }
 
 /// Computes branch/call/vector target markers (`is_target`) over discovered packets
-/// so `c674x_wasm_jit.js` does not fold superblocks across control-flow merge points.
+/// so the JS JIT bytecode emitter does not fold superblocks across control-flow merge points.
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_compute_targets(entry_pc: u32) {
     // SAFETY: single-threaded WASM runtime.
@@ -1125,7 +1125,7 @@ pub extern "C" fn wasm_enable_aot(enable: i32) {
     }
 }
 
-/// Phase 0 indirect-table smoke hook preserved for `tests/wasm_table_spike.mjs`.
+/// Indirect-table smoke hook for `tests/wasm_table_spike.mjs`.
 ///
 /// Returns `-2` when AOT is disabled, `-1` when hitting the unpatched stub, or
 /// the patched JIT function's return value once `__indirect_function_table` is updated.
@@ -1462,7 +1462,7 @@ pub unsafe extern "C" fn rt_set_fault(cpu_ptr: *mut C674xCpu, st: u32, addr: u32
 // ---- Exact Struct Offset / Capacity Export for JS Bytecode Emitter ----
 
 /// Returns exact byte offsets, struct sizes, and capacities queried by
-/// `site/web/c674x_wasm_jit.js`'s `readOffsets()` (`id` `0..=71`).
+/// the browser WebAssembly JIT host (`id` `0..=71`).
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_offset(id: u32) -> u32 {
     let val: usize = match id {

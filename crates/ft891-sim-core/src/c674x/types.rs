@@ -1,14 +1,14 @@
 //! `#[repr(C)]` state types, register encodings, and capacity constants for the
 //! `TMS320C674x` CPU core.
 //!
-//! All JIT-visible structs preserve exact C field types and layouts so Phase 4
-//! WASM JIT (`c674x_wasm_jit.js`) and Phase 5 Cranelift JIT can query offsets
-//! via `core::mem::offset_of!`.
+//! All JIT-visible structs use `#[repr(C)]` with stable field types and layouts
+//! so both the browser WebAssembly JIT and the native Cranelift JIT can query
+//! byte offsets via `core::mem::offset_of!`.
 
 use alloc::boxed::Box;
 use alloc::vec;
 
-/// Execution and fail-closed fault status codes matching C `enum c674x_status`.
+/// Execution and fail-closed fault status codes for [`C674xCpu`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum C674xStatus {
@@ -855,12 +855,12 @@ impl Default for C674xActiveLoop {
 
 /// Complete architectural and microarchitectural state of the `TMS320C674x` CPU core.
 ///
-/// Layout is `#[repr(C)]` so all `wasm_offset(0..71)` fields have stable,
+/// Layout is `#[repr(C)]` so all `wasm_offset(0..=71)` fields have stable,
 /// queryable byte offsets for WASM and Cranelift JIT code generators.
 #[derive(Debug)]
 #[repr(C)]
 pub struct C674xCpu {
-    /// General-purpose registers (`0..31` = `A0..A31`, `32..63` = `B0..B31`).
+    /// General-purpose registers (`0..=31` = `A0..A31`, `32..=63` = `B0..B31`).
     pub gpr: [u32; 64],
     /// Control registers indexed by [`C674xCtrlReg`].
     pub ctrl: [u32; 32],

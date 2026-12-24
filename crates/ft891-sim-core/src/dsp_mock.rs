@@ -4,7 +4,7 @@
 //! write mask, predicts RX IF filter width rebuilds, models the always-on DVS
 //! `0x47` state machine, and answers one-byte polls.
 //!
-//! Clean-room `#![no_std]` Rust port of `ft-891-firmware-study/sim/core/dsp_mock.c`.
+//! Clean-room `#![no_std]` implementation of the virtual DSP control plane.
 
 /// Capacity of the mock DSP SCI2 transmit queue in bytes.
 pub const DSP_TX_QUEUE_SIZE: usize = 64;
@@ -52,7 +52,7 @@ pub enum DvsMode {
 }
 
 impl DvsMode {
-    /// Return the numeric wire representation matching `FT891_DSP_DVS_MODE_*`.
+    /// Return the numeric wire representation matching the `DSP_DVS_MODE_*` constants.
     pub const fn as_u8(self) -> u8 {
         self as u8
     }

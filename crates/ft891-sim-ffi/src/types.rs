@@ -1,6 +1,6 @@
-//! Flat C ABI struct layouts and constants matching `ft-891-firmware-study/sim/core/ft891_api.h`.
+//! Flat C ABI `#[repr(C)]` struct layouts and constants for `libft891sim`.
 
-// Explicit `_pad*` field names preserve exact 1:1 parity with `ft891_api.h`.
+// Explicit `_pad*` fields make C struct alignment padding explicit in the ABI layout.
 #![allow(clippy::pub_underscore_fields)]
 
 use core::ffi::c_int;
@@ -43,7 +43,7 @@ pub const FT891_SIM_OBS_FRAM_UNKNOWN_CMD: u8 = 107;
 /// FRAM observer event kind: incomplete/ambiguous transaction (`FT891_SIM_OBS_FRAM_INCOMPLETE`).
 pub const FT891_SIM_OBS_FRAM_INCOMPLETE: u8 = 108;
 
-/// Dual-MCU telemetry snapshot matching C `struct ft891_sim_status`.
+/// Dual-MCU telemetry snapshot (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimStatus {
@@ -61,9 +61,9 @@ pub struct Ft891SimStatus {
     pub main_fault_word: u16,
     /// `PANEL` first 16-bit word of last faulting instruction.
     pub panel_fault_word: u16,
-    /// `MAIN` CPU status (`enum h8sx_status`).
+    /// `MAIN` CPU status (`H8sxStatus` numeric discriminant).
     pub main_status: u8,
-    /// `PANEL` CPU status (`enum h8sx_status`).
+    /// `PANEL` CPU status (`H8sxStatus` numeric discriminant).
     pub panel_status: u8,
     /// `PANEL` LED latch (`0xfffba6`).
     pub panel_leds: u8,
@@ -137,7 +137,7 @@ pub struct Ft891SimStatus {
     pub atas_move_ms: u32,
 }
 
-/// Decoded DSP `02-05` summary matching C `struct ft891_sim_dsp_summary`.
+/// Decoded DSP `02-05` summary (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimDspSummary {
@@ -191,7 +191,7 @@ pub struct Ft891SimDspSummary {
     pub poll_count: u32,
 }
 
-/// Predicted RX IF filter status matching C `struct ft891_sim_rx_filter`.
+/// Predicted RX IF filter status (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimRxFilter {
@@ -203,11 +203,11 @@ pub struct Ft891SimRxFilter {
     pub width_code: u16,
 }
 
-/// Virtual DVS `0x47` state matching C `struct ft891_sim_dvs_state`.
+/// Virtual DVS `0x47` state (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimDvsState {
-    /// Current DVS mode (`FT891_DSP_DVS_MODE_*`).
+    /// Current DVS mode (`DSP_DVS_MODE_*` numeric discriminant).
     pub mode: u8,
     /// Active channel (`0..=4`, or `15` for erase-all).
     pub active_ch: u8,
@@ -225,7 +225,7 @@ pub struct Ft891SimDvsState {
     pub duration_ms: [u32; 5],
 }
 
-/// Single logged DSP command entry matching C `struct ft891_sim_dsp_cmd`.
+/// Single logged DSP command entry (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimDspCmd {
@@ -243,7 +243,7 @@ pub struct Ft891SimDspCmd {
     pub _pad2: u16,
 }
 
-/// Real C6746 DSP runtime, profiler, and DVS guard status matching C `struct ft891_sim_dsp_rt_status`.
+/// Real C6746 DSP runtime, profiler, and DVS guard status (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimDspRtStatus {
@@ -333,7 +333,7 @@ pub struct Ft891SimDspRtStatus {
     pub tx_audio_checksum: u64,
 }
 
-/// Single CPU watch rule matching C `struct ft891_sim_obs_rule`.
+/// Single CPU watch rule (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimObsRule {
@@ -349,7 +349,7 @@ pub struct Ft891SimObsRule {
     pub _pad: [u8; 3],
 }
 
-/// Unified chronological CPU / FRAM observer event matching C `struct ft891_sim_obs_event`.
+/// Unified chronological CPU / FRAM observer event (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimObsEvent {
@@ -397,7 +397,7 @@ pub struct Ft891SimObsEvent {
     pub _pad: [u8; 2],
 }
 
-/// Observer status telemetry matching C `struct ft891_sim_obs_status`.
+/// Observer status telemetry (`#[repr(C)]` flat C ABI layout).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Ft891SimObsStatus {
