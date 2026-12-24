@@ -17,7 +17,7 @@ pub mod fram;
 pub mod h8sx;
 
 /// Upstream `ft-891-firmware-study` C99 parity baseline revision.
-pub const PORT_BASE_SHA: &str = "e95127d25f6bb15cf39d452155be52cb738a5b1f";
+pub const PORT_BASE_SHA: &str = "51167d2082c84625cbd65b595df213fa07068cb6";
 
 /// Allocates a fixed-size array directly on the heap without placing a
 /// large temporary on the stack in debug builds.

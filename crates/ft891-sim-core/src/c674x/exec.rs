@@ -11,14 +11,15 @@ use crate::c674x::decode::{
 };
 use crate::c674x::fp::{
     bits_u32, clamp_s16, clamp_u8, clamp_u16, fp_addsub_dp, fp_addsub_sp, fp_compare_dp,
-    fp_compare_sp, fp_dp_to_int, fp_mpydp, fp_mpysp, fp_mpysp2dp, fp_mpyspdp, fp_recip_dp,
-    fp_recip_sp, fp_round_dp_to_sp, fp_sp_to_int, sat_s32, sat_s40, sext32, sext40, smpy16_op,
+    fp_compare_sp, fp_dp_to_int, fp_mpydp, fp_mpydp_phased, fp_mpysp, fp_mpysp2dp, fp_mpyspdp,
+    fp_recip_dp, fp_recip_sp, fp_round_dp_to_sp, fp_sp_to_int, sat_s32, sat_s40, sext32, sext40,
+    smpy16_op,
 };
 use crate::c674x::sploop::{active_tpl, launch_sploop};
 use crate::c674x::types::{
-    BR_QUEUE_CAP, C674xCpu, C674xCtrlReg, C674xInsn, C674xOp, C674xOpKind, C674xPacket,
-    C674xStatus, DEFERRED_CAP, IF_IDLE, IF_SPKERNEL, IF_SPKERNELR, IF_SPMASK, REG_PIPE_ILC,
-    REG_PIPE_RILC, WB_RING_MASK, WB_SLOT_CAP, reg_a, reg_b,
+    BR_QUEUE_CAP, C674xCpu, C674xCtrlReg, C674xDeferredEval, C674xInsn, C674xOp, C674xOpKind,
+    C674xPacket, C674xStatus, DEFERRED_CAP, IF_IDLE, IF_SPKERNEL, IF_SPKERNELR, IF_SPMASK,
+    REG_PIPE_ILC, REG_PIPE_RILC, WB_RING_MASK, WB_SLOT_CAP, reg_a, reg_b,
 };
 
 /// Selects which cold instruction descriptor pool `Cold32`/`Cold16` ops index into.
@@ -1317,9 +1318,10 @@ fn exec_insn32<B: C674xBus + ?Sized>(
     cpu: &mut C674xCpu,
     bus: &mut B,
     ci: &C674xInsn,
-    reg_override: Option<&[u32; 64]>,
+    deferred: Option<&C674xDeferredEval>,
     delay_adj: u32,
 ) {
+    let reg_override = deferred.map(|de| &de.snap_gpr);
     let w = ci.raw;
     let creg = (w >> 29) & 7;
     let z = (w >> 28) & 1;
@@ -3097,12 +3099,27 @@ fn exec_insn32<B: C674xBus + ?Sized>(
                 0x0700 => {
                     let rm = (cpu.ctrl[C674xCtrlReg::Fmcr.idx()] >> (9 + fp_side)) & 3;
                     let mut fl = 0u32;
-                    let r = fp_mpydp(
-                        read_gpr64(cpu, p1_loc, reg_override),
-                        read_gpr64(cpu, p2_x, reg_override),
-                        rm,
-                        &mut fl,
-                    );
+                    let r = if let Some(de) = deferred {
+                        fp_mpydp_phased(
+                            de.snap_gpr[usize::from(p1_loc)],
+                            de.mpydp_e2_s1_lo,
+                            de.mpydp_e3_s1_hi,
+                            cpu.gpr[usize::from(p1_loc) + 1],
+                            de.snap_gpr[usize::from(p2_x)],
+                            de.mpydp_e2_s2_hi,
+                            de.mpydp_e3_s2_lo,
+                            cpu.gpr[usize::from(p2_x) + 1],
+                            rm,
+                            &mut fl,
+                        )
+                    } else {
+                        fp_mpydp(
+                            read_gpr64(cpu, p1_loc, None),
+                            read_gpr64(cpu, p2_x, None),
+                            rm,
+                            &mut fl,
+                        )
+                    };
                     let d = if 9 > delay_adj { 9 - delay_adj } else { 1 };
                     schedule_write_pair(cpu, d, d + 1, pdst, r);
                     schedule_or_ctrl(cpu, d, C674xCtrlReg::Fmcr, fl << fp_side);
@@ -3712,18 +3729,18 @@ fn exec_insn32<B: C674xBus + ?Sized>(
 
 /// Executes a decoded instruction (16-bit or 32-bit), deferring double-precision
 /// operations with late-read hazards until their operands commit.
-pub(crate) fn execute_insn<B: C674xBus + ?Sized>(
+fn execute_insn_deferred<B: C674xBus + ?Sized>(
     cpu: &mut C674xCpu,
     bus: &mut B,
     ci: &C674xInsn,
-    reg_override: Option<&[u32; 64]>,
+    deferred: Option<&C674xDeferredEval>,
     issue_cycle: u64,
 ) {
     if cpu.status != C674xStatus::Ok as u8 {
         return;
     }
 
-    if reg_override.is_none() && ci.ready_cycles > 1 && ci.late_count > 0 {
+    if deferred.is_none() && ci.ready_cycles > 1 && ci.late_count > 0 {
         let mut hazard = false;
         for i in 0..usize::from(ci.late_count) {
             if has_pending_write_to(cpu, ci.late_regs[i], u32::from(ci.ready_cycles) - 1) {
@@ -3740,6 +3757,26 @@ pub(crate) fn execute_insn<B: C674xBus + ?Sized>(
                     de.issue_cycle = cpu.cycle;
                     de.eval_cycle = cpu.cycle + u64::from(ci.ready_cycles) - 1;
                     de.snap_gpr = snap;
+                    de.mpydp_e2_s1_lo = if ci.late_count >= 1 {
+                        snap[usize::from(ci.late_regs[0])]
+                    } else {
+                        0
+                    };
+                    de.mpydp_e2_s2_hi = if ci.late_count >= 4 {
+                        snap[usize::from(ci.late_regs[3])]
+                    } else {
+                        0
+                    };
+                    de.mpydp_e3_s1_hi = if ci.late_count >= 2 {
+                        snap[usize::from(ci.late_regs[1])]
+                    } else {
+                        0
+                    };
+                    de.mpydp_e3_s2_lo = if ci.late_count >= 3 {
+                        snap[usize::from(ci.late_regs[2])]
+                    } else {
+                        0
+                    };
                     de.active = 1;
                     cpu.deferred_count += 1;
                     return;
@@ -3753,13 +3790,25 @@ pub(crate) fn execute_insn<B: C674xBus + ?Sized>(
     if ci.is16 != 0 {
         exec_insn16(cpu, bus, ci);
     } else {
-        let delay_adj = if reg_override.is_some() {
+        let delay_adj = if deferred.is_some() {
             (cpu.cycle.wrapping_sub(issue_cycle)) as u32
         } else {
             0
         };
-        exec_insn32(cpu, bus, ci, reg_override, delay_adj);
+        exec_insn32(cpu, bus, ci, deferred, delay_adj);
     }
+}
+
+/// Executes a decoded instruction (16-bit or 32-bit), deferring double-precision
+/// operations with late-read hazards until their operands commit.
+pub(crate) fn execute_insn<B: C674xBus + ?Sized>(
+    cpu: &mut C674xCpu,
+    bus: &mut B,
+    ci: &C674xInsn,
+    _reg_override: Option<&[u32; 64]>,
+    issue_cycle: u64,
+) {
+    execute_insn_deferred(cpu, bus, ci, None, issue_cycle);
 }
 
 /// Evaluates all deferred DP instructions scheduled for `cpu.cycle`.
@@ -3768,11 +3817,27 @@ pub(crate) fn run_deferred_evals<B: C674xBus + ?Sized>(cpu: &mut C674xCpu, bus: 
         return;
     }
     for i in 0..DEFERRED_CAP {
-        if cpu.deferred[i].active != 0 && cpu.deferred[i].eval_cycle == cpu.cycle {
+        if cpu.deferred[i].active == 0 {
+            continue;
+        }
+        if cpu.deferred[i].insn.ready_cycles == 4 && cpu.deferred[i].insn.late_count == 4 {
+            if cpu.cycle == cpu.deferred[i].issue_cycle + 1 {
+                let r0 = usize::from(cpu.deferred[i].insn.late_regs[0]);
+                let r3 = usize::from(cpu.deferred[i].insn.late_regs[3]);
+                cpu.deferred[i].mpydp_e2_s1_lo = cpu.gpr[r0];
+                cpu.deferred[i].mpydp_e2_s2_hi = cpu.gpr[r3];
+            } else if cpu.cycle == cpu.deferred[i].issue_cycle + 2 {
+                let r1 = usize::from(cpu.deferred[i].insn.late_regs[1]);
+                let r2 = usize::from(cpu.deferred[i].insn.late_regs[2]);
+                cpu.deferred[i].mpydp_e3_s1_hi = cpu.gpr[r1];
+                cpu.deferred[i].mpydp_e3_s2_lo = cpu.gpr[r2];
+            }
+        }
+        if cpu.deferred[i].eval_cycle == cpu.cycle {
             let copy = cpu.deferred[i];
             cpu.deferred[i].active = 0;
             cpu.deferred_count -= 1;
-            execute_insn(cpu, bus, &copy.insn, Some(&copy.snap_gpr), copy.issue_cycle);
+            execute_insn_deferred(cpu, bus, &copy.insn, Some(&copy), copy.issue_cycle);
         }
     }
 }

@@ -582,6 +582,14 @@ pub struct C674xDeferredEval {
     pub eval_cycle: u64,
     /// Snapshot of all 64 GPRs captured at E1 issue time.
     pub snap_gpr: [u32; 64],
+    /// Phased `MPYDP` E2 capture of `src1` low word (`SPRUFE8B §4.2.14`).
+    pub mpydp_e2_s1_lo: u32,
+    /// Phased `MPYDP` E2 capture of `src2` high word (`SPRUFE8B §4.2.14`).
+    pub mpydp_e2_s2_hi: u32,
+    /// Phased `MPYDP` E3 capture of `src1` high word (`SPRUFE8B §4.2.14`).
+    pub mpydp_e3_s1_hi: u32,
+    /// Phased `MPYDP` E3 capture of `src2` low word (`SPRUFE8B §4.2.14`).
+    pub mpydp_e3_s2_lo: u32,
     /// Non-zero when this slot holds an active deferred evaluation.
     pub active: u8,
 }
@@ -593,6 +601,10 @@ impl Default for C674xDeferredEval {
             issue_cycle: 0,
             eval_cycle: 0,
             snap_gpr: [0; 64],
+            mpydp_e2_s1_lo: 0,
+            mpydp_e2_s2_hi: 0,
+            mpydp_e3_s1_hi: 0,
+            mpydp_e3_s2_lo: 0,
             active: 0,
         }
     }

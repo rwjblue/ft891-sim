@@ -1078,3 +1078,73 @@ fn test_jit_repr_c_layout_and_wasm_offsets() {
     #[cfg(not(feature = "wasm-slim"))]
     assert_eq!(LOOP_STEADY_CAP, 48);
 }
+
+// ---- Test: SPRUFE8B §4.2.14 4-Phase MPYDP Operand Reads (INTDP -> 3 cycles -> MPYDP) ----
+#[test]
+fn test_mpydp_phased_reads() {
+    // INTDP.L1 A6, A9:A8 (op=0x0738, side=0): writes A8 at E4 (+4), A9 at E5 (+5).
+    // MPYDP.M1X A9:A8, B5:B4, A11:A10 (op=0x0700, side=0, x=1):
+    //   issued 3 cycles after INTDP (E1=+3, E2=+4, E3=+5, E4=+6).
+    // At E1, A8 still holds stale incoming scratch; at E2, INTDP has committed A8;
+    // at E3/E4, INTDP has committed A9.
+    let insn_intdp = (8u32 << 23) | (6u32 << 18) | 0x0738;
+    let insn_mpydp = (10u32 << 23) | (4u32 << 18) | (8u32 << 13) | (1u32 << 12) | 0x0700;
+    // log10(2) = 0x3fd34413_509f79ff
+    let b4_lo = 0x509f_79ffu32;
+    let b5_hi = 0x3fd3_4413u32;
+    let poisons = [0x0000_0000u32, 0xdead_beef, 0xffff_ffff];
+    let mut results = [0u64; 3];
+
+    for (p, &poison) in poisons.iter().enumerate() {
+        let (mut cpu, mut bus) = new_cpu_and_bus(true);
+        let pc = L2_BASE + 0x400;
+        bus.put_u32(0x400, insn_intdp); // cycle 0
+        bus.put_u32(0x404, enc_nop(2, false)); // cycles 1, 2
+        bus.put_u32(0x408, insn_mpydp); // cycle 3 (3 cycles after INTDP)
+        bus.put_u32(0x40c, enc_nop(9, false));
+        bus.put_u32(0x410, enc_nop(4, false));
+
+        cpu.cache_invalidate();
+        cpu.pc = pc;
+        cpu.gpr[usize::from(reg_a(6))] = 3;
+        cpu.gpr[usize::from(reg_a(8))] = poison;
+        cpu.gpr[usize::from(reg_a(9))] = poison;
+        cpu.gpr[usize::from(reg_b(4))] = b4_lo;
+        cpu.gpr[usize::from(reg_b(5))] = b5_hi;
+        cpu.ctrl[C674xCtrlReg::Fmcr.idx()] = 0;
+
+        assert_eq!(cpu.run_cycles(&mut bus, 20), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        results[p] = (u64::from(cpu.gpr[usize::from(reg_a(11))]) << 32)
+            | u64::from(cpu.gpr[usize::from(reg_a(10))]);
+    }
+
+    // Clean A8=0 must match exact 3.0 * log10(2) = 0x3fece61c_f8ef36fe
+    assert_eq!(results[0], 0x3fec_e61c_f8ef_36fe);
+    // Under 4-phase partial products, stale E1 A8 affects only p_ll (<= 2^-40, top 40 bits identical)
+    assert_eq!(results[1] >> 12, results[0] >> 12);
+    assert_eq!(results[2] >> 12, results[0] >> 12);
+
+    // INTDP(0) -> 3 cycles -> MPYDP with poisoned A8 must return exact +0.0 and zero FMCR
+    let (mut cpu, mut bus) = new_cpu_and_bus(true);
+    bus.put_u32(0x400, insn_intdp);
+    bus.put_u32(0x404, enc_nop(2, false));
+    bus.put_u32(0x408, insn_mpydp);
+    bus.put_u32(0x40c, enc_nop(9, false));
+    bus.put_u32(0x410, enc_nop(4, false));
+
+    cpu.cache_invalidate();
+    cpu.pc = L2_BASE + 0x400;
+    cpu.gpr[usize::from(reg_a(6))] = 0;
+    cpu.gpr[usize::from(reg_a(8))] = 0xffff_ffff;
+    cpu.gpr[usize::from(reg_a(9))] = 0xffff_ffff;
+    cpu.gpr[usize::from(reg_b(4))] = b4_lo;
+    cpu.gpr[usize::from(reg_b(5))] = b5_hi;
+    cpu.ctrl[C674xCtrlReg::Fmcr.idx()] = 0;
+
+    assert_eq!(cpu.run_cycles(&mut bus, 20), C674xStatus::Ok);
+    cpu.drain_pipeline(&mut bus);
+    assert_eq!(cpu.gpr[usize::from(reg_a(10))], 0);
+    assert_eq!(cpu.gpr[usize::from(reg_a(11))], 0);
+    assert_eq!(cpu.ctrl[C674xCtrlReg::Fmcr.idx()], 0);
+}
