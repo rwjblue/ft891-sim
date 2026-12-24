@@ -9,7 +9,9 @@ use ft891_sim_core::h8sx::{
     OBS_WATCH_READ, OBS_WATCH_VECTOR, OBS_WATCH_WRITE,
 };
 
-use crate::snapshot::{MAIN_FLASH_OFFSET, MAIN_RAM_OFFSET, PANEL_FLASH_OFFSET};
+use crate::snapshot::{
+    MAIN_FLASH_OFFSET, MAIN_IO_EXT_OFFSET, MAIN_IO_OFFSET, MAIN_RAM_OFFSET, PANEL_FLASH_OFFSET,
+};
 use crate::*;
 
 // --- Synthetic H8SX instruction encoders matching test_radiosim_observer.py ---
@@ -513,6 +515,26 @@ fn snapshot_restore_lossless_roundtrip_and_error_guards() {
 
     // After restore, `has_executed` is set, so `observer_enable` must be rejected.
     assert_eq!(ft891_sim_observer_enable(h, ptr::null(), 0, 16, 0), -1);
+}
+
+#[test]
+fn snapshot_places_main_ram_and_io_banks_contiguously() {
+    let sim = SimGuard::new();
+    let h = sim.as_ptr();
+    unsafe { &mut *h }.board.main_mcu.io_ext[0x123] = 0xa5;
+    unsafe { &mut *h }.board.main_mcu.io[(0x00ff_fba4 - ft891_sim_core::board::IO_BASE) as usize] =
+        0x44;
+    let sz = ft891_sim_state_size();
+    let mut snap = vec![0u8; sz];
+    assert_eq!(ft891_sim_snapshot(h, snap.as_mut_ptr(), sz), sz);
+    assert_eq!(MAIN_IO_EXT_OFFSET, MAIN_RAM_OFFSET + RAM_SIZE);
+    assert_eq!(
+        MAIN_IO_OFFSET,
+        MAIN_RAM_OFFSET + RAM_SIZE + ft891_sim_core::board::IO_EXT_SIZE
+    );
+    assert_eq!(snap[MAIN_IO_EXT_OFFSET + 0x123], 0xa5);
+    let phdr_off = MAIN_IO_OFFSET + (0x00ff_fba4 - ft891_sim_core::board::IO_BASE) as usize;
+    assert_eq!(snap[phdr_off], 0x44);
 }
 
 #[test]

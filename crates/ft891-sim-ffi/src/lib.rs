@@ -938,6 +938,7 @@ pub extern "C" fn ft891_sim_set_fram(sim: *mut Ft891Sim, buf: *const u8, len: us
     };
     if buf.is_null() || len == 0 {
         if buf.is_null() {
+            sim.board.fram.reset_bus();
             return;
         }
         sim.board.fram.load(&[]);

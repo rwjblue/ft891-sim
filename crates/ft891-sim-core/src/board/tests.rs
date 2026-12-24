@@ -959,26 +959,33 @@ fn mstpcr_module_stop_gating() {
 }
 
 #[test]
-fn reset_preserves_dsp_sensor_inputs() {
+fn reset_resets_dsp_mock_runtime_like_c99() {
     let mut b = new_test_board();
-    let default_smeter = b.dsp_mock.state.smeter_raw;
     assert_eq!(b.adc_fm_smeter, 53);
-    assert_eq!(default_smeter, smeter_strength_to_dsp_raw(53));
+    assert_eq!(b.dsp_mock.state.smeter_raw, smeter_strength_to_dsp_raw(53));
 
+    // Board::reset() matches C99 ft891_board_reset() -> ft891_dsp_reset_runtime() ->
+    // ft891_dsp_init(), resetting smeter_raw to 0x20, tx_comp_raw to 0, and
+    // zerobeat_status to 0 while preserving host ADC meter inputs.
     b.reset();
-    assert_eq!(b.dsp_mock.state.smeter_raw, default_smeter);
+    assert_eq!(b.dsp_mock.state.smeter_raw, 0x20);
+    assert_eq!(b.dsp_mock.state.tx_comp_raw, 0);
+    assert_eq!(b.dsp_mock.state.zerobeat_status, 0);
     assert_eq!(b.adc_fm_smeter, 53);
 
     b.set_meters(0x77, 0x8a, 0x80, 0x08, 0x40, 0x50, 0x2c);
     b.dsp_mock.state.zerobeat_status = 0x1234;
-    b.reset();
-    assert_eq!(b.adc_fm_smeter, 0x77);
     assert_eq!(
         b.dsp_mock.state.smeter_raw,
         smeter_strength_to_dsp_raw(0x77)
     );
     assert_eq!(b.dsp_mock.state.tx_comp_raw, 0x2c);
-    assert_eq!(b.dsp_mock.state.zerobeat_status, 0x1234);
+
+    b.reset();
+    assert_eq!(b.adc_fm_smeter, 0x77);
+    assert_eq!(b.dsp_mock.state.smeter_raw, 0x20);
+    assert_eq!(b.dsp_mock.state.tx_comp_raw, 0);
+    assert_eq!(b.dsp_mock.state.zerobeat_status, 0);
 }
 
 fn put_le32(buf: &mut [u8], off: usize, v: u32) {
@@ -1220,4 +1227,54 @@ fn step_main_insn_executes_single_main_instruction_without_pumping_panel() {
     assert_eq!(b.main_cpu.pc, 0x402);
     assert_eq!(b.main_cpu.insns, 1);
     assert_eq!(b.panel_cpu.insns, panel_before);
+}
+
+#[test]
+fn main_wire_probe_helpers_p17_wdt_and_tpu0() {
+    let mut b = new_test_board();
+    // MAIN at 0x0400: MOV.B @0xffff40:16, R0L (0x6a 0x08 0xff 0x40), BRA -4 (0x40 0xfc)
+    // Vector 88 (VEC_TGI0A) at 88*4 = 0x160 -> 0x0500
+    let mut main_img = vec![0u8; 0x510];
+    main_img[0..4].copy_from_slice(&0x0000_0400u32.to_be_bytes());
+    main_img[0x160..0x164].copy_from_slice(&0x0000_0500u32.to_be_bytes());
+    main_img[0x400..0x406].copy_from_slice(&[0x6a, 0x08, 0xff, 0x40, 0x40, 0xfa]);
+    main_img[0x500..0x502].copy_from_slice(&[0x00, 0x00]);
+    b.load_main_flash(&main_img);
+    b.reset();
+
+    // P17 override = Some(true) sets bit 7 and reports port1_read = true.
+    let (st, seen) = b.step_main_insn_with_p17(Some(true));
+    assert_eq!(st, H8sxStatus::Ok);
+    assert!(seen);
+    assert_eq!(b.main_cpu.er[0] & 0xff, 0xff);
+
+    // Next instruction is BRA (does not touch IO_PORT1): port1_read = false.
+    let (st, seen) = b.step_main_insn_with_p17(Some(true));
+    assert_eq!(st, H8sxStatus::Ok);
+    assert!(!seen);
+
+    // P17 override = Some(false) clears bit 7 and reports port1_read = true.
+    let (st, seen) = b.step_main_insn_with_p17(Some(false));
+    assert_eq!(st, H8sxStatus::Ok);
+    assert!(seen);
+    assert_eq!(b.main_cpu.er[0] & 0xff, 0x7f);
+
+    // WDT slice helpers track ms_since_kick / max_gap_ms when TME is enabled.
+    b.main_mcu.wdt.tcsr = 0x20;
+    b.wdt_begin_main_slice(1, 360);
+    assert!(!b.wdt_end_main_slice(true));
+    assert_eq!(b.main_mcu.wdt.ms_since_kick, 1);
+    assert_eq!(b.main_mcu.wdt.max_gap_ms, 1);
+
+    // TPU0 latch + IRQ delivery.
+    b.main_mcu.io[(IO_TSTR - IO_BASE) as usize] = 0x01;
+    b.main_mcu.io[(IO_TIER_0 - IO_BASE) as usize] = 0x01;
+    b.main_mcu.io_ext[(IPR_OFF_TPU0) as usize] = 0x50;
+    b.main_cpu.ccr = 0; // I=0 (interrupts unmasked)
+    b.main_cpu.er[7] = 0x00ff_bfc0;
+    b.latch_main_tpu0_1ms();
+    assert!(b.main_tpu0_pending);
+    assert!(b.try_main_tpu0_irq());
+    assert!(!b.main_tpu0_pending);
+    assert_eq!(b.main_cpu.pc, 0x0500);
 }
