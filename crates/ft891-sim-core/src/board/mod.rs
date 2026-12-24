@@ -2013,13 +2013,7 @@ impl Board {
         self.main_mcu.init_clock_defaults();
         self.panel_mcu.init_clock_defaults();
         self.fram.reset_bus();
-        let saved_smeter_raw = self.dsp_mock.state.smeter_raw;
-        let saved_tx_comp_raw = self.dsp_mock.state.tx_comp_raw;
-        let saved_zerobeat = self.dsp_mock.state.zerobeat_status;
         self.dsp_mock.reset_runtime();
-        self.dsp_mock.state.smeter_raw = saved_smeter_raw;
-        self.dsp_mock.state.tx_comp_raw = saved_tx_comp_raw;
-        self.dsp_mock.state.zerobeat_status = saved_zerobeat;
         self.dsp_in_reset = false;
         self.dsp_f0_pending = 0;
         self.dsp_sync_slices = 0;
@@ -2324,6 +2318,58 @@ impl Board {
     pub fn step_main_insn(&mut self) -> H8sxStatus {
         let (cpu, mut mbus) = self.split_main_with_dsp_aot(None);
         cpu.step(&mut mbus)
+    }
+
+    /// Executes a single `MAIN` H8SX instruction with an optional override for
+    /// `IO_PORT1` bit 7 (`P17`), returning `(status, port1_was_read)`.
+    ///
+    /// When `p17_override` is `None`, behaves identically to [`Self::step_main_insn`]
+    /// and reports `port1_was_read = false`.
+    pub fn step_main_insn_with_p17(&mut self, p17_override: Option<bool>) -> (H8sxStatus, bool) {
+        let (cpu, mut mbus) = self.split_main_with_dsp_aot(None);
+        mbus.p17_override = p17_override.map(|high| if high { 0x80 } else { 0 });
+        let status = cpu.step(&mut mbus);
+        (status, mbus.port1_read)
+    }
+
+    /// Starts a custom `MAIN` watchdog accounting slice for single-step test harnesses.
+    pub fn wdt_begin_main_slice(&mut self, insns: u32, units: u32) {
+        self.main_mcu.wdt_begin_slice(&self.main_cpu, insns, units);
+    }
+
+    /// Completes a custom `MAIN` watchdog accounting slice, returning `true` on WDT fault.
+    pub fn wdt_end_main_slice(&mut self, boundary: bool) -> bool {
+        self.main_mcu.wdt_end_slice(&mut self.main_cpu, boundary)
+    }
+
+    /// Latches one 1 ms `MAIN` TPU0 timer tick (matching `latch_1ms_timers(&board, 0, 1)`).
+    pub fn latch_main_tpu0_1ms(&mut self) {
+        self.main_mcu
+            .latch_tpu_tick(0x01, IO_TIER_0, 0, 1, &mut self.main_tpu0_pending);
+    }
+
+    /// Attempts to deliver a pending `MAIN` TPU0 (`VEC_TGI0A`) interrupt.
+    ///
+    /// Clears `main_tpu0_pending` without dispatching if TPU0 has since been
+    /// disabled or module-stopped. Returns `true` if the CPU accepted the IRQ.
+    pub fn try_main_tpu0_irq(&mut self) -> bool {
+        if !self.main_tpu0_pending {
+            return false;
+        }
+        if self.main_mcu.mstp_tpu()
+            || (self.main_mcu.io[(IO_TSTR - IO_BASE) as usize] & 0x01) == 0
+            || (self.main_mcu.io[(IO_TIER_0 - IO_BASE) as usize] & 0x01) == 0
+        {
+            self.main_tpu0_pending = false;
+            return false;
+        }
+        let (cpu, mut mbus) = self.split_main_with_dsp_aot(None);
+        let prio = mbus.mcu.irq_prio(cpu, IPR_OFF_TPU0, 4);
+        if cpu.irq(&mut mbus, VEC_TGI0A, prio) {
+            self.main_tpu0_pending = false;
+            return true;
+        }
+        false
     }
 
     /// Advances the dual-MCU simulation by `ms` virtual milliseconds with an optional
@@ -3563,6 +3609,8 @@ impl Board {
                 dsp_rx_unmuted: self.dsp_rx_unmuted,
                 dsp_sync_slices: &mut self.dsp_sync_slices,
                 dsp_target_cycles: &mut self.dsp_target_cycles,
+                p17_override: None,
+                port1_read: false,
                 #[cfg(feature = "observer")]
                 fram_sink: None,
                 #[cfg(not(feature = "observer"))]
@@ -3611,6 +3659,8 @@ impl Board {
                 dsp_rx_unmuted: self.dsp_rx_unmuted,
                 dsp_sync_slices: &mut self.dsp_sync_slices,
                 dsp_target_cycles: &mut self.dsp_target_cycles,
+                p17_override: None,
+                port1_read: false,
                 fram_sink,
             },
         )
@@ -3715,6 +3765,8 @@ struct MainBus<'a, 'f, 'o, 'h, 'ah> {
     dsp_rx_unmuted: bool,
     dsp_sync_slices: &'a mut u8,
     dsp_target_cycles: &'a mut u64,
+    p17_override: Option<u8>,
+    port1_read: bool,
     #[cfg(feature = "observer")]
     fram_sink: Option<&'f mut (dyn FnMut(FramObsEvent) + 'o)>,
     #[cfg(not(feature = "observer"))]
@@ -3934,6 +3986,10 @@ impl H8sxBus for MainBus<'_, '_, '_, '_, '_> {
                     }
                     if (self.key_mask & (1u32 << (KeyId::Power as u32))) != 0 {
                         v &= !0x08;
+                    }
+                    if let Some(p17_bit) = self.p17_override {
+                        self.port1_read = true;
+                        v = (v & 0x7f) | p17_bit;
                     }
                     v
                 }

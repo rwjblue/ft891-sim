@@ -16,7 +16,7 @@ use ft891_sim_core::dsp_mock::{
 use ft891_sim_core::fram::{FRAM_SIZE, Fram, FramRawState, FramState};
 use ft891_sim_core::h8sx::{H8sxCpu, H8sxStatus};
 
-const MAGIC: [u8; 8] = *b"FT891SN1";
+const MAGIC: [u8; 8] = *b"FT891SN2";
 
 /// Byte offset of the 384 KiB `MAIN` flash image inside a serialized board snapshot.
 pub const MAIN_FLASH_OFFSET: usize = MAGIC.len();
@@ -24,6 +24,10 @@ pub const MAIN_FLASH_OFFSET: usize = MAGIC.len();
 pub const PANEL_FLASH_OFFSET: usize = MAIN_FLASH_OFFSET + FLASH_SIZE;
 /// Byte offset of the 40 KiB `MAIN` RAM bank inside a serialized board snapshot.
 pub const MAIN_RAM_OFFSET: usize = PANEL_FLASH_OFFSET + FLASH_SIZE;
+/// Byte offset of the 4 KiB `MAIN` extended I/O bank immediately following `MAIN` RAM.
+pub const MAIN_IO_EXT_OFFSET: usize = MAIN_RAM_OFFSET + RAM_SIZE;
+/// Byte offset of the 4 KiB `MAIN` I/O bank immediately following `MAIN` extended I/O.
+pub const MAIN_IO_OFFSET: usize = MAIN_IO_EXT_OFFSET + IO_EXT_SIZE;
 
 const WDT_SIZE: usize = 1 + 1 + 1 + 4 + 4 + 4 + 4 + 8 + 4 + 4 + 4 + 4 + 4; // 47
 const MCU_SCALARS_SIZE: usize = WDT_SIZE + 4 + 1 + 1; // 53
@@ -112,9 +116,9 @@ const BOARD_TAIL_SIZE: usize =
 /// Exact serialized byte length returned by `ft891_sim_state_size`.
 pub const STATE_SIZE: usize = MAIN_RAM_OFFSET
     + RAM_SIZE // main_mcu.ram
-    + RAM_SIZE // panel_mcu.ram
     + IO_EXT_SIZE // main_mcu.io_ext
     + IO_SIZE // main_mcu.io
+    + RAM_SIZE // panel_mcu.ram
     + IO_EXT_SIZE // panel_mcu.io_ext
     + IO_SIZE // panel_mcu.io
     + MCU_SCALARS_SIZE * 2
@@ -961,9 +965,11 @@ pub fn encode_board(board: &Board, out: &mut [u8]) -> usize {
     w.write_bytes(&board.panel_mcu.flash[..]);
     debug_assert_eq!(w.pos, MAIN_RAM_OFFSET);
     w.write_bytes(&board.main_mcu.ram[..]);
-    w.write_bytes(&board.panel_mcu.ram[..]);
+    debug_assert_eq!(w.pos, MAIN_IO_EXT_OFFSET);
     w.write_bytes(&board.main_mcu.io_ext[..]);
+    debug_assert_eq!(w.pos, MAIN_IO_OFFSET);
     w.write_bytes(&board.main_mcu.io[..]);
+    w.write_bytes(&board.panel_mcu.ram[..]);
     w.write_bytes(&board.panel_mcu.io_ext[..]);
     w.write_bytes(&board.panel_mcu.io[..]);
 
@@ -1039,9 +1045,9 @@ pub fn decode_board(board: &mut Board, buf: &[u8]) -> Result<(), ()> {
     r.read_bytes(&mut next.main_mcu.flash[..])?;
     r.read_bytes(&mut next.panel_mcu.flash[..])?;
     r.read_bytes(&mut next.main_mcu.ram[..])?;
-    r.read_bytes(&mut next.panel_mcu.ram[..])?;
     r.read_bytes(&mut next.main_mcu.io_ext[..])?;
     r.read_bytes(&mut next.main_mcu.io[..])?;
+    r.read_bytes(&mut next.panel_mcu.ram[..])?;
     r.read_bytes(&mut next.panel_mcu.io_ext[..])?;
     r.read_bytes(&mut next.panel_mcu.io[..])?;
 
