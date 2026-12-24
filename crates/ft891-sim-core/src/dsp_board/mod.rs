@@ -235,6 +235,12 @@ pub trait DspAudioHandler: Send {
 
     /// Receives one outgoing TX stereo 24-bit PCM pair `(slot0, slot1)`.
     fn write_tx_frame(&mut self, _slot0: i32, _slot1: i32) {}
+
+    /// Optional [`core::any::Any`] downcast hook for host inspection/control of
+    /// a concrete handler owned by [`DspBoard`].
+    fn as_any_mut(&mut self) -> Option<&mut dyn core::any::Any> {
+        None
+    }
 }
 
 /// Optional Tier-3 AOT/JIT execution hook pluggable into [`DspBoard`].

@@ -20,6 +20,7 @@ use ft891_sim_core::c674x::{
     C674xCachedPkt, C674xInsn, C674xOp, C674xPktCache, C674xSploopTpl, COLD_POOL_CAP, L2_HW_COUNT,
     OP_POOL_CAP, PKT_POOL_CAP, SPLOOP_CACHE_CAP,
 };
+use ft891_sim_core::dsp_audio::{AudioScene, DspAudioEngine, RadioAudioParams};
 use ft891_sim_core::dsp_board::{DSP_L2_SIZE, DspBoard};
 use ft891_sim_core::fram::FRAM_SIZE;
 
@@ -152,11 +153,14 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const WASM_NUM_SLOTS: usize = 2;
+const WASM_AUDIO_BUF_CAP: usize = 4_096;
 
 struct WasmRuntime {
     boards: [Option<Box<Board>>; WASM_NUM_SLOTS],
     detached_dsp: Option<Box<DspBoard>>,
     dsp_dat_buf: [u8; DSP_L2_SIZE],
+    audio_tx_buf: [f32; WASM_AUDIO_BUF_CAP],
+    audio_in_buf: [f32; WASM_AUDIO_BUF_CAP],
 }
 
 impl WasmRuntime {
@@ -166,6 +170,8 @@ impl WasmRuntime {
             boards: [None, None],
             detached_dsp: None,
             dsp_dat_buf: [0; DSP_L2_SIZE],
+            audio_tx_buf: [0.0; WASM_AUDIO_BUF_CAP],
+            audio_in_buf: [0.0; WASM_AUDIO_BUF_CAP],
         }
     }
 
@@ -216,6 +222,46 @@ impl WasmRuntime {
         {
             self.detached_dsp = Some(dsp);
         }
+    }
+
+    fn dsp_board_existing_mut(&mut self) -> Option<&mut DspBoard> {
+        for slot in &mut self.boards {
+            if let Some(board) = slot.as_deref_mut()
+                && board.dsp.is_some()
+            {
+                return board.dsp.as_deref_mut();
+            }
+        }
+        self.detached_dsp.as_deref_mut()
+    }
+
+    fn audio_engine_existing_mut(&mut self) -> Option<&mut DspAudioEngine> {
+        self.dsp_board_existing_mut()?
+            .state
+            .audio_handler
+            .as_deref_mut()?
+            .as_any_mut()?
+            .downcast_mut::<DspAudioEngine>()
+    }
+
+    fn audio_engine_mut(&mut self) -> &mut DspAudioEngine {
+        let dsp = self.dsp_board_mut();
+        let has_engine = dsp
+            .state
+            .audio_handler
+            .as_deref_mut()
+            .and_then(|h| h.as_any_mut())
+            .and_then(|a| a.downcast_mut::<DspAudioEngine>())
+            .is_some();
+        if !has_engine {
+            dsp.set_audio_handler(Some(Box::new(DspAudioEngine::new())));
+        }
+        dsp.state
+            .audio_handler
+            .as_deref_mut()
+            .and_then(|h| h.as_any_mut())
+            .and_then(|a| a.downcast_mut::<DspAudioEngine>())
+            .expect("DspAudioEngine just attached")
     }
 }
 
@@ -469,6 +515,37 @@ pub extern "C" fn wasm_step_ms(slot: u32, ms: u32) -> i32 {
     let Some(b) = rt.slot_board_mut(slot) else {
         return -1;
     };
+    if b.dsp.is_some() {
+        let vfo_hz = b.active_vfo_hz();
+        let scope_active = b.scope_active();
+        let tx_active =
+            b.dsp_mock.state.tx_active != 0 || (b.read_main_ram(0x00ff_2011) & 0x80) != 0;
+        let rx_mode = b.dsp_mock.state.rx_mode;
+        let rx_if_shift_hz = b.dsp_mock.rx_if_shift_hz();
+        let tx_mode = b.dsp_mock.state.tx_mode;
+        let tx_if_shift_hz = b.dsp_mock.tx_if_shift_hz();
+        let cw_pitch_hz = b.dsp_mock.state.cw_pitch_10hz.saturating_mul(10);
+        if let Some(dsp) = b.dsp.as_deref_mut()
+            && let Some(eng) = dsp
+                .state
+                .audio_handler
+                .as_deref_mut()
+                .and_then(|h| h.as_any_mut())
+                .and_then(|a| a.downcast_mut::<DspAudioEngine>())
+            && eng.is_enabled()
+        {
+            eng.set_radio_params(RadioAudioParams {
+                vfo_hz,
+                rx_mode,
+                rx_if_shift_hz,
+                tx_mode,
+                tx_if_shift_hz,
+                cw_pitch_hz: if cw_pitch_hz == 0 { 700 } else { cw_pitch_hz },
+                tx_active,
+                scope_active,
+            });
+        }
+    }
     let mut hook = WasmAotHook;
     if b.step_ms_with_dsp_aot(ms, Some(&mut hook)).is_ok() {
         0
@@ -921,6 +998,169 @@ pub extern "C" fn wasm_get_board_field(slot: u32, field_id: u32) -> u32 {
     }
 }
 
+fn find_audio_engine_mut<'a>(
+    boards: &'a mut [Option<Box<Board>>; WASM_NUM_SLOTS],
+    detached_dsp: &'a mut Option<Box<DspBoard>>,
+) -> Option<&'a mut DspAudioEngine> {
+    let dsp = 'find: {
+        for slot in boards {
+            if let Some(board) = slot.as_deref_mut()
+                && board.dsp.is_some()
+            {
+                break 'find board.dsp.as_deref_mut();
+            }
+        }
+        detached_dsp.as_deref_mut()
+    }?;
+    dsp.state
+        .audio_handler
+        .as_deref_mut()?
+        .as_any_mut()?
+        .downcast_mut::<DspAudioEngine>()
+}
+
+/// Enables (`enable != 0`) or disables (`enable == 0`) live `McASP0` 96 kHz ↔ 48 kHz
+/// `WebAudio` synthesis and capture on the shared DSP board.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_enable(enable: u32) {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    if enable != 0 {
+        rt.audio_engine_mut().set_enabled(true);
+    } else if let Some(eng) = rt.audio_engine_existing_mut() {
+        eng.set_enabled(false);
+    }
+}
+
+/// Configures the virtual HF band scene (`0=Off`, `1=HfBand`, `2=CwPileup`, `3=TestBench`),
+/// band noise percentage (`0..=100`), broadband QRN impulses, and coherent TX IF monitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_set_scene(
+    scene: u32,
+    noise_pct: u32,
+    qrn_enable: u32,
+    tx_mon_enable: u32,
+) {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    rt.audio_engine_mut().set_scene(
+        AudioScene::from_u32(scene),
+        noise_pct,
+        qrn_enable != 0,
+        tx_mon_enable != 0,
+    );
+}
+
+/// Returns a read-only pointer to the 4,096-float `48 kHz` speaker/TX-monitor staging buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_tx_buf_ptr() -> *const f32 {
+    // SAFETY: single-threaded WASM runtime.
+    unsafe { runtime_mut().audio_tx_buf.as_ptr() }
+}
+
+/// Drains up to `max_samples` (clamped to `4_096`) `48 kHz` `f32` samples from the DSP
+/// audio output ring into [`wasm_audio_tx_buf_ptr`]. Returns the number of samples drained.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_drain_tx(max_samples: u32) -> u32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    let cap = (max_samples as usize).min(WASM_AUDIO_BUF_CAP);
+    if cap == 0 {
+        return 0;
+    }
+    let Some(eng) = find_audio_engine_mut(&mut rt.boards, &mut rt.detached_dsp) else {
+        return 0;
+    };
+    eng.drain_tx_f32(&mut rt.audio_tx_buf[..cap]) as u32
+}
+
+/// Returns a writable pointer to the 4,096-float `48 kHz` host audio input staging buffer
+/// (used by both [`wasm_audio_push_mic`] and [`wasm_audio_push_rx_voice`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_in_buf_ptr() -> *mut f32 {
+    // SAFETY: single-threaded WASM runtime.
+    unsafe { runtime_mut().audio_in_buf.as_mut_ptr() }
+}
+
+/// Pushes `count` (clamped to `4_096`) `48 kHz` mono `f32` samples from
+/// [`wasm_audio_in_buf_ptr`] into the TX mic ring (`McASP0` `slot1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_push_mic(count: u32) -> u32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    let n = (count as usize).min(WASM_AUDIO_BUF_CAP);
+    if n == 0 {
+        return 0;
+    }
+    let _ = rt.audio_engine_mut();
+    let Some(eng) = find_audio_engine_mut(&mut rt.boards, &mut rt.detached_dsp) else {
+        return 0;
+    };
+    eng.push_mic_f32(&rt.audio_in_buf[..n]) as u32
+}
+
+/// Pushes `count` (clamped to `4_096`) `48 kHz` mono `f32` samples from
+/// [`wasm_audio_in_buf_ptr`] into the external RX voice ring (Hilbert-modulated onto
+/// `24 kHz` 3rd IF at the active VFO frequency).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_push_rx_voice(count: u32) -> u32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    let n = (count as usize).min(WASM_AUDIO_BUF_CAP);
+    if n == 0 {
+        return 0;
+    }
+    let _ = rt.audio_engine_mut();
+    let Some(eng) = find_audio_engine_mut(&mut rt.boards, &mut rt.detached_dsp) else {
+        return 0;
+    };
+    eng.push_rx_voice_f32(&rt.audio_in_buf[..n]) as u32
+}
+
+/// Clears any queued external RX voice samples.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_clear_rx_voice() {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    if let Some(eng) = rt.audio_engine_existing_mut() {
+        eng.clear_rx_voice();
+    }
+}
+
+/// Compact live audio telemetry getter (`field_id` `0..=9`) for `slot`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_get_stat(slot: u32, field_id: u32) -> u32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    match field_id {
+        6 => rt
+            .slot_board_mut(slot)
+            .map_or(0, |b| u32::from(b.rx_hw_muted())),
+        7 => rt
+            .slot_board_mut(slot)
+            .map_or(0, |b| u32::from(b.af_dac_value())),
+        8 => rt
+            .slot_board_mut(slot)
+            .map_or(0, |b| u32::from(b.scope_active())),
+        _ => {
+            let Some(eng) = rt.audio_engine_existing_mut() else {
+                return 0;
+            };
+            let st = eng.stats();
+            match field_id {
+                0 => st.tx_ring_avail,
+                1 => st.mic_ring_avail,
+                2 => st.rx_voice_avail,
+                3 => st.tx_if_peak_q15,
+                4 => st.tx_if_rms_q15,
+                5 => st.rx_if_rms_q15,
+                9 => u32::from(eng.is_enabled()),
+                _ => 0,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,8 +1186,13 @@ mod tests {
         assert_eq!(wasm_offset(72), 0); // out-of-range default
     }
 
+    static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn pointers_stay_stable_across_reinit_and_dsp_moves() {
+        let _guard = RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         wasm_init(0);
         wasm_init(1);
         let fram0_a = wasm_fram_ptr(0);
@@ -977,5 +1222,43 @@ mod tests {
         assert_eq!(wasm_cpu_ptr(), cpu_a);
         assert_eq!(wasm_dsp_l2_ptr(), l2_a);
         assert_eq!(wasm_get_dsp_rt_field(1, 0), 0);
+    }
+
+    #[test]
+    fn wasm_audio_exports_push_drain_and_report_stats() {
+        let _guard = RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        wasm_init(0);
+        wasm_audio_enable(1);
+        assert_eq!(wasm_audio_get_stat(0, 9), 1);
+        wasm_audio_set_scene(3, 10, 0, 1);
+
+        let in_ptr = wasm_audio_in_buf_ptr();
+        assert!(!in_ptr.is_null());
+        let tx_ptr = wasm_audio_tx_buf_ptr();
+        assert!(!tx_ptr.is_null());
+
+        // SAFETY: test runs single-threaded on valid 4096-float staging buffer.
+        unsafe {
+            for i in 0..64 {
+                *in_ptr.add(i) = 0.25;
+            }
+        }
+        assert_eq!(wasm_audio_push_mic(64), 64);
+        assert_eq!(wasm_audio_get_stat(0, 1), 64);
+
+        assert_eq!(wasm_audio_push_rx_voice(32), 32);
+        assert_eq!(wasm_audio_get_stat(0, 2), 32);
+        wasm_audio_clear_rx_voice();
+        assert_eq!(wasm_audio_get_stat(0, 2), 0);
+
+        // Drain returns 0 when nothing has been written by McASP0 yet.
+        assert_eq!(wasm_audio_drain_tx(64), 0);
+
+        // Disable resets rings cleanly.
+        wasm_audio_enable(0);
+        assert_eq!(wasm_audio_get_stat(0, 9), 0);
+        assert_eq!(wasm_audio_get_stat(0, 1), 0);
     }
 }

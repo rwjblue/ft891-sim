@@ -429,6 +429,8 @@ pub struct DspMock {
     // RX IF decision model. No stock defaults inferred from zeroed registers.
     width_seen: u8,
     mode_seen: bool,
+    rx_if_shift_seen: bool,
+    tx_if_shift_seen: bool,
     filter_mode: u8,
     filter_op: u8,
     filter_code: u16,
@@ -465,6 +467,8 @@ impl DspMock {
             log_total: 0,
             width_seen: 0,
             mode_seen: false,
+            rx_if_shift_seen: false,
+            tx_if_shift_seen: false,
             filter_mode: 0,
             filter_op: 0,
             filter_code: 0,
@@ -489,6 +493,8 @@ impl DspMock {
             log_total: 0,
             width_seen: 0,
             mode_seen: false,
+            rx_if_shift_seen: false,
+            tx_if_shift_seen: false,
             filter_mode: 0,
             filter_op: 0,
             filter_code: 0,
@@ -551,6 +557,26 @@ impl DspMock {
     pub fn set_dvs_delays(&mut self, erase_delay_ms: u32, error_delay_ms: u32) {
         self.dvs.erase_delay_ms = erase_delay_ms;
         self.dvs.error_delay_ms = error_delay_ms;
+    }
+
+    /// Returns the last signed RX IF shift (`0x41`) in Hz, or `None` if `0x41` has not
+    /// been sent since reset (allowing a live `Some(0)` shift to be distinguished).
+    pub const fn rx_if_shift_hz(&self) -> Option<i32> {
+        if self.rx_if_shift_seen {
+            Some((self.state.rx_if_shift as i16) as i32 * 10)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the last signed TX IF shift (`0x59`) in Hz, or `None` if `0x59` has not
+    /// been sent since reset (allowing a live `Some(0)` shift to be distinguished).
+    pub const fn tx_if_shift_hz(&self) -> Option<i32> {
+        if self.tx_if_shift_seen {
+            Some((self.state.tx_if_shift as i16) as i32 * 10)
+        } else {
+            None
+        }
     }
 
     /// Feed one byte received from MAIN `SCI2` into the responder.
@@ -948,7 +974,10 @@ impl DspMock {
             0x3d => self.state.agc_atten = arg,
             0x3e => self.state.band_gain = arg,
             0x40 => self.state.agc_delay = arg,
-            0x41 => self.state.rx_if_shift = arg,
+            0x41 => {
+                self.state.rx_if_shift = arg;
+                self.rx_if_shift_seen = true;
+            }
             0x42 => self.state.cw_pitch_10hz = arg,
             0x45 => self.state.dnr_level = arg,
             0x46 => self.state.auto_notch = arg,
@@ -959,7 +988,10 @@ impl DspMock {
             0x51 => self.state.tx_mode = arg as u8,
             0x55 => self.state.tx_passband = arg,
             0x56 => self.state.tx_proc_level = arg,
-            0x59 => self.state.tx_if_shift = arg,
+            0x59 => {
+                self.state.tx_if_shift = arg;
+                self.tx_if_shift_seen = true;
+            }
             0x5a => self.state.cw_wave_shape = arg,
             0x5b => self.state.tx_tone = arg,
             0x5c..=0x64 => self.state.tx_eq[usize::from(op - 0x5c)] = arg,

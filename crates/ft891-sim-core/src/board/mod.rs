@@ -1905,6 +1905,27 @@ impl Board {
         self.panel_cpu = H8sxCpu::new();
     }
 
+    /// Returns the active VFO frequency in Hz from `MAIN` RAM (defaulting to `14_200_000`).
+    pub fn active_vfo_hz(&self) -> u32 {
+        self.active_tx_freq_hz()
+    }
+
+    /// Returns `MAIN`'s last written AF volume DAC byte (`0xff244c`, `0..=255`).
+    pub fn af_dac_value(&self) -> u8 {
+        self.main_mcu.ram[(0x00ff_244c - RAM_BASE) as usize]
+    }
+
+    /// Returns `true` when `MAIN`'s hardware RX audio path is muted (`PH4=1` or `PH5=0`).
+    pub fn rx_hw_muted(&self) -> bool {
+        let phdr = self.main_mcu.io[(0x00ff_fba4 - IO_BASE) as usize];
+        (phdr & 0x10) != 0 || (phdr & 0x20) == 0
+    }
+
+    /// Returns `true` while `MAIN`'s RF scope sweep flag (`0xff8a57`) is nonzero.
+    pub fn scope_active(&self) -> bool {
+        self.main_mcu.ram[(0x00ff_8a57 - RAM_BASE) as usize] != 0
+    }
+
     fn active_tx_freq_hz(&self) -> u32 {
         let ram = &self.main_mcu.ram;
         let o1 = (0x00ff_23a6 - RAM_BASE) as usize;
@@ -2006,8 +2027,12 @@ impl Board {
                     dsp.state.gpio_in01 |= 1 << 28; // GP1[12] high = RX
                 }
             }
+            let phdr = self.main_mcu.io[(0x00ff_fba4 - IO_BASE) as usize];
+            let tx_snd_gate = ((self.main_mcu.ram[(0x00ff_2011 - RAM_BASE) as usize] & 0x80) != 0
+                || self.dsp_mock.state.tx_active != 0)
+                && (phdr & 0x04) != 0;
             let cw_keyed = self.cw_dot || self.cw_dash || self.tx_req;
-            dsp.set_rx_unmuted(self.dsp_rx_unmuted && !cw_keyed);
+            dsp.set_rx_unmuted(self.dsp_rx_unmuted && !cw_keyed && !tx_snd_gate);
 
             if m_sci2_run {
                 while let Some(b) = self.main_sci2.pop_tx() {
@@ -2138,8 +2163,12 @@ impl Board {
                 need_sync = true;
             }
         }
+        let phdr = self.main_mcu.io[(0x00ff_fba4 - IO_BASE) as usize];
+        let tx_snd_gate = ((self.main_mcu.ram[(0x00ff_2011 - RAM_BASE) as usize] & 0x80) != 0
+            || self.dsp_mock.state.tx_active != 0)
+            && (phdr & 0x04) != 0;
         let cw_keyed = self.cw_dot || self.cw_dash || self.tx_req;
-        let want_gp09 = if self.dsp_rx_unmuted && !cw_keyed {
+        let want_gp09 = if self.dsp_rx_unmuted && !cw_keyed && !tx_snd_gate {
             1u32 << 9
         } else {
             0

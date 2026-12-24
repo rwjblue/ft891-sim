@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod board;
 pub mod c674x;
+pub mod dsp_audio;
 pub mod dsp_board;
 pub mod dsp_mock;
 pub mod fram;
