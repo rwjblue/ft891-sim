@@ -1203,3 +1203,21 @@ fn tri_mcu_dsp_attach_uart_clock_and_dvs_guard() {
     b.reset();
     assert!(b.step_ms(1).is_ok());
 }
+
+#[test]
+fn step_main_insn_executes_single_main_instruction_without_pumping_panel() {
+    let mut b = new_test_board();
+    // MAIN: 0x0400 -> NOP (0x0000), BRA -2 (0x40fe)
+    let mut main_img = vec![0u8; 0x410];
+    main_img[0..4].copy_from_slice(&0x0000_0400u32.to_be_bytes());
+    main_img[0x400..0x404].copy_from_slice(&[0x00, 0x00, 0x40, 0xfe]);
+    b.load_main_flash(&main_img);
+    b.reset();
+
+    let panel_before = b.panel_cpu.insns;
+    assert_eq!(b.main_cpu.pc, 0x400);
+    assert_eq!(b.step_main_insn(), H8sxStatus::Ok);
+    assert_eq!(b.main_cpu.pc, 0x402);
+    assert_eq!(b.main_cpu.insns, 1);
+    assert_eq!(b.panel_cpu.insns, panel_before);
+}

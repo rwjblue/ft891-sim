@@ -2319,6 +2319,13 @@ impl Board {
         self.step_ms_with_dsp_aot(ms, None)
     }
 
+    /// Executes a single `MAIN` H8SX instruction against the live board bus
+    /// without advancing timers, `PANEL`, or automated SCI wire pumps.
+    pub fn step_main_insn(&mut self) -> H8sxStatus {
+        let (cpu, mut mbus) = self.split_main_with_dsp_aot(None);
+        cpu.step(&mut mbus)
+    }
+
     /// Advances the dual-MCU simulation by `ms` virtual milliseconds with an optional
     /// Tier-3 AOT/JIT hook for the attached `TMS320C6746` DSP.
     pub fn step_ms_with_dsp_aot<'o>(
