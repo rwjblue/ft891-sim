@@ -41,5 +41,5 @@ run = """
 set -euo pipefail
 STUDY="${FT891_STUDY_DIR:-../ft-891-firmware-study}"
 BASE="$(python3 -c 'import tomllib; print(tomllib.load(open("PORT_BASE.toml", "rb"))["base_sha"])')"
-git -C "$STUDY" log --oneline "$BASE..HEAD" -- sim/core/ sim/wasm/ sim/c674x_run.c sim/tools/h8sx_elf_run.c
+git -C "$STUDY" log --oneline "$BASE..HEAD" -- sim/core/ sim/wasm/ sim/c674x_run.c sim/tools/
 """

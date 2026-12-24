@@ -2,19 +2,20 @@
 # Run `mise run sync-diff` to check for new upstream C commits.
 
 source = "https://github.com/rwjblue/ft-891-firmware-study"
-base_sha = "51167d2082c84625cbd65b595df213fa07068cb6"
+base_sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf"
 
 [modules]
-h8sx = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-fram = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-dsp_mock = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-ft891_board = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-observer = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-h8sx_elf_run = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-ft891_api = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-c674x = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-ft891_dsp_board = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-c674x_run = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-wasm_api = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-wasm_dsp_jit_bridge = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
-c674x_jit = { status = "done", sha = "51167d2082c84625cbd65b595df213fa07068cb6" }
+h8sx = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+fram = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+dsp_mock = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+ft891_board = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+observer = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+h8sx_elf_run = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+ft891_api = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+c674x = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+ft891_dsp_board = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+c674x_run = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+c674x_call = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+wasm_api = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+wasm_dsp_jit_bridge = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
+c674x_jit = { status = "done", sha = "337e2ab780bf5fa505193418bd18efc3a0e7f0cf" }
