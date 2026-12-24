@@ -1,5 +1,7 @@
 //! H8SX/1653 instruction decoder and execution engine.
 
+#![allow(clippy::inline_always)]
+
 #[cfg(feature = "observer")]
 use super::ObsEventKind;
 use super::alu::sext16_addr;
@@ -18,6 +20,8 @@ impl H8sxCpu {
         self.pc = ccr_pc & ADDR_MASK;
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn fault_unimpl(&mut self, insn_pc: u32, w0: u16) -> H8sxStatus {
         self.fault_pc = insn_pc;
         self.fault_word = w0;
@@ -462,6 +466,7 @@ impl H8sxCpu {
     }
 
     #[allow(clippy::too_many_lines)]
+    #[inline(never)]
     fn exec_prefix_01(
         &mut self,
         bus: &mut impl H8sxBus,
@@ -938,17 +943,16 @@ impl H8sxCpu {
     }
 
     #[allow(clippy::too_many_lines)]
+    #[inline(always)]
     pub(crate) fn exec_one(
         &mut self,
         bus: &mut impl H8sxBus,
         obs: &mut impl ObsHook,
-        in_delay_slot: bool,
     ) -> H8sxStatus {
         let insn_pc = self.pc;
         #[cfg(feature = "observer")]
         {
             self.exec_pc = insn_pc;
-            self.in_delay_slot = in_delay_slot;
         }
 
         let w0 = self.fetch16(bus);
@@ -1527,17 +1531,18 @@ impl H8sxCpu {
             // 0x40: BRA d:8 (or odd disp = H8SX BRA/S delay-slot)
             0x40 => {
                 if (b1 & 1) != 0 {
-                    if in_delay_slot {
+                    if self.in_delay_slot {
                         return self.fault_unimpl(insn_pc, w0);
                     }
                     let delay_pc = self.pc;
                     let disp = i32::from((b1 & 0xfe) as i8) as u32;
                     let target = delay_pc.wrapping_add(disp) & ADDR_MASK;
-                    let st = self.exec_one(bus, obs, true);
+                    self.in_delay_slot = true;
+                    let st = self.run_loop(bus, obs, 1).1;
+                    self.in_delay_slot = false;
                     #[cfg(feature = "observer")]
                     {
                         self.exec_pc = insn_pc;
-                        self.in_delay_slot = false;
                     }
                     if st != H8sxStatus::Ok {
                         return st;

@@ -24,7 +24,7 @@ use crate::dsp_mock::DspMock;
 use crate::fram::{FRAM_PIN_CS, FRAM_PIN_MISO, FRAM_PIN_SCK, Fram};
 #[cfg(feature = "observer")]
 use crate::fram::{FramObsContext, FramObsEvent};
-use crate::h8sx::{ADDR_MASK, H8sxBus, H8sxCpu, H8sxStatus};
+use crate::h8sx::{ADDR_MASK, FastSliceBus, H8sxBus, H8sxCpu, H8sxSlowBus, H8sxStatus};
 #[cfg(feature = "observer")]
 use crate::h8sx::{H8sxObserver, ObsSink};
 
@@ -1044,36 +1044,6 @@ impl McuState {
     }
 
     #[inline]
-    fn mstp_adc(&self) -> bool {
-        (self.io[(IO_MSTPCRA_LO - IO_BASE) as usize] & MSTPA_LO_ADC) != 0
-    }
-
-    #[inline]
-    fn mstp_dac(&self) -> bool {
-        (self.io[(IO_MSTPCRA_LO - IO_BASE) as usize] & MSTPA_LO_DAC) != 0
-    }
-
-    #[inline]
-    fn mstp_tmr01(&self) -> bool {
-        (self.io[(IO_MSTPCRA_HI - IO_BASE) as usize] & MSTPA_HI_TMR01) != 0
-    }
-
-    #[inline]
-    fn mstp_tmr23(&self) -> bool {
-        (self.io[(IO_MSTPCRA_HI - IO_BASE) as usize] & MSTPA_HI_TMR23) != 0
-    }
-
-    #[inline]
-    fn mstp_tmr45(&self) -> bool {
-        (self.io[(IO_MSTPCRC_HI - IO_BASE) as usize] & MSTPC_HI_TMR45) != 0
-    }
-
-    #[inline]
-    fn mstp_tmr67(&self) -> bool {
-        (self.io[(IO_MSTPCRC_HI - IO_BASE) as usize] & MSTPC_HI_TMR67) != 0
-    }
-
-    #[inline]
     fn mstp_sci2(&self) -> bool {
         (self.io[(IO_MSTPCRB_HI - IO_BASE) as usize] & MSTPB_HI_SCI2) != 0
     }
@@ -1105,48 +1075,7 @@ impl McuState {
     }
 
     fn addr_stopped(&self, addr: u32) -> bool {
-        if (0x00ff_ea40..=0x00ff_ea4b).contains(&addr) {
-            return self.mstp_tmr45();
-        }
-        if (0x00ff_ea50..=0x00ff_ea5b).contains(&addr) {
-            return self.mstp_tmr67();
-        }
-        if (0x00ff_f600..=0x00ff_f606).contains(&addr) || addr == 0x00ff_f608 || addr == 0x00ff_f60c
-        {
-            return self.mstp_sci5();
-        }
-        if (0x00ff_f610..=0x00ff_f616).contains(&addr) || addr == 0x00ff_f618 {
-            return self.mstp_sci6();
-        }
-        if (0x00ff_ff60..=0x00ff_ff66).contains(&addr) || addr == 0x00ff_fe84 {
-            return self.mstp_sci2();
-        }
-        if (0x00ff_fe90..=0x00ff_fe96).contains(&addr) {
-            return self.mstp_sci4();
-        }
-        if (0x00ff_fec0..=0x00ff_fecb).contains(&addr) {
-            return self.mstp_tmr23();
-        }
-        if (0x00ff_ffb0..=0x00ff_ffbb).contains(&addr) {
-            return self.mstp_tmr01();
-        }
-        if (0x00ff_ff68..=0x00ff_ff6a).contains(&addr) {
-            return self.mstp_dac();
-        }
-        if (0x00ff_ff90..=0x00ff_ffa1).contains(&addr) {
-            return self.mstp_adc();
-        }
-        if (0x00ff_ffbc..=0x00ff_ffbd).contains(&addr)
-            || (0x00ff_ffc0..=0x00ff_ffcf).contains(&addr)
-            || (0x00ff_ffd0..=0x00ff_ffdb).contains(&addr)
-            || (0x00ff_ffe0..=0x00ff_ffeb).contains(&addr)
-            || (0x00ff_fff0..=0x00ff_ffff).contains(&addr)
-            || (0x00ff_fee0..=0x00ff_feeb).contains(&addr)
-            || (0x00ff_fef0..=0x00ff_fefb).contains(&addr)
-        {
-            return self.mstp_tpu();
-        }
-        false
+        addr_stopped_io(&self.io, addr)
     }
 
     #[inline]
@@ -1156,89 +1085,11 @@ impl McuState {
     }
 
     fn wdt_advance(&mut self, cpu: &mut H8sxCpu, units: u32) -> bool {
-        const DIVISORS: [u32; 8] = [2, 64, 128, 512, 2_048, 8_192, 32_768, 131_072];
-        if (self.wdt.tcsr & 0x20) == 0 {
-            return false;
-        }
-        let period = 5 * DIVISORS[(self.wdt.tcsr & 7) as usize];
-        self.wdt.phase = self.wdt.phase.wrapping_add(units);
-        let ticks = u32::from(self.wdt.tcnt) + self.wdt.phase / period;
-        self.wdt.phase %= period;
-        self.wdt.tcnt = ticks as u8;
-        self.io[(IO_WDT_TCNT - IO_BASE) as usize] = self.wdt.tcnt;
-        let expired = if self.wdt.timeout_ms != 0 {
-            self.wdt.ms_since_kick >= self.wdt.timeout_ms
-        } else {
-            ticks >= 256
-        };
-        if expired {
-            self.wdt.tcsr |= 0x80;
-            self.io[(IO_WDT_TCSR - IO_BASE) as usize] = self.wdt.tcsr;
-            self.wdt.overflow_count = self.wdt.overflow_count.wrapping_add(1);
-            cpu.status = H8sxStatus::FaultWdt;
-            cpu.fault_pc = cpu.pc;
-            cpu.fault_word = 0;
-            return true;
-        }
-        false
-    }
-
-    fn wdt_sync(&mut self, cpu: &mut H8sxCpu) -> bool {
-        if self.wdt.slice_insns == 0 {
-            return false;
-        }
-        let elapsed = cpu.insns.saturating_sub(self.wdt.slice_start);
-        let now = if elapsed >= u64::from(self.wdt.slice_insns) {
-            self.wdt.slice_units
-        } else {
-            ((elapsed * u64::from(self.wdt.slice_units)) / u64::from(self.wdt.slice_insns)) as u32
-        };
-        let delta = now.saturating_sub(self.wdt.charged);
-        self.wdt.charged = now;
-        self.wdt_advance(cpu, delta)
+        wdt_advance_parts(&mut self.wdt, &mut self.io, cpu, units)
     }
 
     fn wdt_write16(&mut self, cpu: &mut H8sxCpu, addr: u32, val: u16) -> bool {
-        let hi = (val >> 8) as u8;
-        let lo = (val & 0xff) as u8;
-        if addr == IO_WDT_WRITE {
-            if self.wdt_sync(cpu) {
-                return true;
-            }
-            if hi == 0xa5 {
-                if (lo & 0x20) != 0 && (self.wdt.tcsr & 0x20) == 0 {
-                    self.wdt.ms_since_kick = 0;
-                }
-                if (lo & 0x20) == 0 {
-                    self.wdt.tcnt = 0;
-                    self.io[(IO_WDT_TCNT - IO_BASE) as usize] = 0;
-                }
-                if ((lo ^ self.wdt.tcsr) & 0x27) != 0 {
-                    self.wdt.phase = 0;
-                }
-                self.wdt.tcsr = lo;
-                self.io[(IO_WDT_TCSR - IO_BASE) as usize] = lo;
-            } else if hi == 0x5a {
-                self.wdt.tcnt = lo;
-                self.wdt.phase = 0;
-                self.wdt.kick_count = self.wdt.kick_count.wrapping_add(1);
-                self.wdt.ms_since_kick = 0;
-                self.io[(IO_WDT_TCNT - IO_BASE) as usize] = lo;
-            }
-            return true;
-        }
-        if addr == IO_WDT_RSTCSR {
-            if hi == 0xa5 {
-                if (lo & 0x80) == 0 {
-                    self.wdt.rstcsr &= 0x7f;
-                }
-            } else if hi == 0x5a {
-                self.wdt.rstcsr = (self.wdt.rstcsr & 0x80) | (lo & 0x60);
-            }
-            self.io[(IO_WDT_RSTCSR_R - IO_BASE) as usize] = self.wdt.rstcsr;
-            return true;
-        }
-        false
+        wdt_write16_parts(&mut self.wdt, &mut self.io, cpu, addr, val)
     }
 
     fn wdt_begin_slice(&mut self, cpu: &H8sxCpu, insns: u32, units: u32) {
@@ -1475,7 +1326,7 @@ fn synthetic_rf_scope_adc(freq_hz: u32, sim_ms: u64) -> u8 {
     level.min(255) as u8
 }
 
-fn rev_adc_for_swr10(m: &McuState, fwd_adc: u8, swr10: u8) -> u8 {
+fn rev_adc_for_swr10_ram(ram: &[u8], fwd_adc: u8, swr10: u8) -> u8 {
     let s = u32::from(swr10.max(10));
     if s <= 10 || fwd_adc == 0 {
         return 0;
@@ -1485,19 +1336,23 @@ fn rev_adc_for_swr10(m: &McuState, fwd_adc: u8, swr10: u8) -> u8 {
     if r_cal >= fwd {
         r_cal = fwd - 1;
     }
-    let grp = m.ram[(0x00ff_23af - RAM_BASE) as usize];
+    let grp = ram[(0x00ff_23af - RAM_BASE) as usize];
     let mut scale = if grp == 0 {
-        u32::from(m.ram[(0x00ff_8c77 - RAM_BASE) as usize])
+        u32::from(ram[(0x00ff_8c77 - RAM_BASE) as usize])
     } else if grp <= 3 {
-        u32::from(m.ram[(0x00ff_8c7b - RAM_BASE) as usize])
+        u32::from(ram[(0x00ff_8c7b - RAM_BASE) as usize])
     } else {
-        u32::from(m.ram[(0x00ff_8c7f - RAM_BASE) as usize])
+        u32::from(ram[(0x00ff_8c7f - RAM_BASE) as usize])
     };
     if scale == 0 {
         scale = 128;
     }
     let raw = (r_cal * 128 + scale / 2) / scale;
     raw.min(255) as u8
+}
+
+fn rev_adc_for_swr10(m: &McuState, fwd_adc: u8, swr10: u8) -> u8 {
+    rev_adc_for_swr10_ram(&m.ram[..], fwd_adc, swr10)
 }
 
 /// Complete dual-/tri-MCU FT-891 virtual board state (`Clone`-able for dual-MCU snapshots).
@@ -2308,6 +2163,106 @@ impl Board {
             .latch_tpu_tick(0x08, IO_TIER_3, s, slices, &mut self.panel_tpu3_pending);
     }
 
+    fn run_main_fast<'h, 'ah>(
+        &mut self,
+        max_insns: u64,
+        dsp_aot: Option<&'h mut (dyn C674xAotHook + 'ah)>,
+    ) -> H8sxStatus {
+        let fast = self.fast_bus_enabled;
+        let flash_slice: &[u8] = if fast { &self.main_mcu.flash[..] } else { &[] };
+        let mut slow = MainSlowBus {
+            mcu: McuIoRef {
+                wdt: &mut self.main_mcu.wdt,
+                invalid_writes: &mut self.main_mcu.invalid_writes,
+                io_ext: &mut self.main_mcu.io_ext,
+                io: &mut self.main_mcu.io,
+            },
+            flash: &self.main_mcu.flash,
+            fram: &mut self.fram,
+            sci5: &mut self.main_sci5,
+            sci2: &mut self.main_sci2,
+            sci4: &mut self.main_sci4,
+            sci6: &mut self.main_sci6,
+            fc50: &self.fc50,
+            atas: &self.atas,
+            dc_power_good: self.dc_power_good,
+            key_mask: self.key_mask,
+            mic_ptt: self.mic_ptt,
+            data_ptt: self.data_ptt,
+            cw_dot: self.cw_dot,
+            cw_dash: self.cw_dash,
+            tx_req: self.tx_req,
+            adc_alc: self.adc_alc,
+            adc_rev_power: self.adc_rev_power,
+            adc_fwd_power: self.adc_fwd_power,
+            adc_fm_smeter: self.adc_fm_smeter,
+            adc_id_current: self.adc_id_current,
+            adc_vdd: self.adc_vdd,
+            rf_scope_enabled: self.rf_scope_enabled,
+            sim_ms: self.sim_ms,
+            dsp: self.dsp.as_deref_mut(),
+            dsp_aot,
+            dsp_entry_pc: self.dsp_entry_pc,
+            dsp_in_reset: &mut self.dsp_in_reset,
+            dsp_f0_pending: &mut self.dsp_f0_pending,
+            dsp_rx_unmuted: self.dsp_rx_unmuted,
+            dsp_sync_slices: &mut self.dsp_sync_slices,
+            dsp_target_cycles: &mut self.dsp_target_cycles,
+        };
+        let mut fbus = FastSliceBus {
+            flash: flash_slice,
+            ram_base: RAM_BASE,
+            ram: &mut self.main_mcu.ram[..],
+            fast_ram_len: if fast { RAM_SIZE } else { 0 },
+            watch_lo: 0,
+            watch_hi: 0,
+            slow: &mut slow,
+        };
+        if max_insns == 1 {
+            self.main_cpu.step(&mut fbus)
+        } else {
+            let _ = self.main_cpu.run(&mut fbus, max_insns);
+            self.main_cpu.status
+        }
+    }
+
+    fn run_panel_fast(&mut self, max_insns: u64) -> H8sxStatus {
+        let fast = self.fast_bus_enabled;
+        let flash_slice: &[u8] = if fast { &self.panel_mcu.flash[..] } else { &[] };
+        let mut slow = PanelSlowBus {
+            mcu: McuIoRef {
+                wdt: &mut self.panel_mcu.wdt,
+                invalid_writes: &mut self.panel_mcu.invalid_writes,
+                io_ext: &mut self.panel_mcu.io_ext,
+                io: &mut self.panel_mcu.io,
+            },
+            flash: &self.panel_mcu.flash,
+            sci4: &mut self.panel_sci4,
+            enc1_count: &mut self.enc1_count,
+            enc2_count: &mut self.enc2_count,
+            enc3_count: &mut self.enc3_count,
+            lcd_write_count: &mut self.lcd_write_count,
+            dc_power_good: self.dc_power_good,
+            key_mask: self.key_mask,
+            panel_adc_an0: self.panel_adc_an0,
+        };
+        let mut fbus = FastSliceBus {
+            flash: flash_slice,
+            ram_base: RAM_BASE,
+            ram: &mut self.panel_mcu.ram[..],
+            fast_ram_len: if fast { RAM_SIZE } else { 0 },
+            watch_lo: LCD_FB_ADDR,
+            watch_hi: LCD_FB_ADDR + LCD_FB_SIZE as u32,
+            slow: &mut slow,
+        };
+        if max_insns == 1 {
+            self.panel_cpu.step(&mut fbus)
+        } else {
+            let _ = self.panel_cpu.run(&mut fbus, max_insns);
+            self.panel_cpu.status
+        }
+    }
+
     /// Advances the dual-MCU simulation by `ms` virtual milliseconds.
     pub fn step_ms(&mut self, ms: u32) -> Result<(), BoardFault> {
         self.step_ms_with_dsp_aot(ms, None)
@@ -2438,14 +2393,8 @@ impl Board {
                     return Err(self.fault_err());
                 }
 
-                {
-                    let (cpu, mut mbus) = self.split_main_with_dsp_aot(dsp_aot.as_deref_mut());
-                    let _ = cpu.run(&mut mbus, u64::from(m_slice));
-                }
-                {
-                    let (cpu, mut pbus) = self.split_panel();
-                    let _ = cpu.run(&mut pbus, u64::from(p_slice));
-                }
+                let _ = self.run_main_fast(u64::from(m_slice), dsp_aot.as_deref_mut());
+                let _ = self.run_panel_fast(u64::from(p_slice));
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
                 }
@@ -2639,27 +2588,29 @@ impl Board {
             } else {
                 let mut cleared = false;
                 {
+                    let prio = self.main_mcu.irq_prio(&self.main_cpu, IPR_OFF_TPU0, 4);
                     let (cpu, mut mbus) = self.split_main();
-                    let mut prio = mbus.mcu.irq_prio(cpu, IPR_OFF_TPU0, 4);
                     if cpu.irq(&mut mbus, VEC_TGI0A, prio) {
                         cleared = true;
-                    } else if cpu.status == H8sxStatus::Ok {
-                        for _ in 0..IRQ_UNMASK_RETRY_STEPS {
-                            if cpu.step(&mut mbus) != H8sxStatus::Ok {
-                                break;
-                            }
-                            if mbus.mcu.mstp_tpu()
-                                || (mbus.mcu.io[(IO_TSTR - IO_BASE) as usize] & 0x01) == 0
-                                || (mbus.mcu.io[(IO_TIER_0 - IO_BASE) as usize] & 0x01) == 0
-                            {
-                                cleared = true;
-                                break;
-                            }
-                            prio = mbus.mcu.irq_prio(cpu, IPR_OFF_TPU0, 4);
-                            if cpu.irq(&mut mbus, VEC_TGI0A, prio) {
-                                cleared = true;
-                                break;
-                            }
+                    }
+                }
+                if !cleared && self.main_cpu.status == H8sxStatus::Ok {
+                    for _ in 0..IRQ_UNMASK_RETRY_STEPS {
+                        if self.run_main_fast(1, None) != H8sxStatus::Ok {
+                            break;
+                        }
+                        if self.main_mcu.mstp_tpu()
+                            || (self.main_mcu.io[(IO_TSTR - IO_BASE) as usize] & 0x01) == 0
+                            || (self.main_mcu.io[(IO_TIER_0 - IO_BASE) as usize] & 0x01) == 0
+                        {
+                            cleared = true;
+                            break;
+                        }
+                        let prio = self.main_mcu.irq_prio(&self.main_cpu, IPR_OFF_TPU0, 4);
+                        let (cpu, mut mbus) = self.split_main();
+                        if cpu.irq(&mut mbus, VEC_TGI0A, prio) {
+                            cleared = true;
+                            break;
                         }
                     }
                 }
@@ -2678,27 +2629,29 @@ impl Board {
             } else {
                 let mut cleared = false;
                 {
+                    let prio = self.panel_mcu.irq_prio(&self.panel_cpu, IPR_OFF_TPU3, 0);
                     let (cpu, mut pbus) = self.split_panel();
-                    let mut prio = pbus.mcu.irq_prio(cpu, IPR_OFF_TPU3, 0);
                     if cpu.irq(&mut pbus, VEC_TGI3A, prio) {
                         cleared = true;
-                    } else if cpu.status == H8sxStatus::Ok {
-                        for _ in 0..IRQ_UNMASK_RETRY_STEPS {
-                            if cpu.step(&mut pbus) != H8sxStatus::Ok {
-                                break;
-                            }
-                            if pbus.mcu.mstp_tpu()
-                                || (pbus.mcu.io[(IO_TSTR - IO_BASE) as usize] & 0x08) == 0
-                                || (pbus.mcu.io[(IO_TIER_3 - IO_BASE) as usize] & 0x01) == 0
-                            {
-                                cleared = true;
-                                break;
-                            }
-                            prio = pbus.mcu.irq_prio(cpu, IPR_OFF_TPU3, 0);
-                            if cpu.irq(&mut pbus, VEC_TGI3A, prio) {
-                                cleared = true;
-                                break;
-                            }
+                    }
+                }
+                if !cleared && self.panel_cpu.status == H8sxStatus::Ok {
+                    for _ in 0..IRQ_UNMASK_RETRY_STEPS {
+                        if self.run_panel_fast(1) != H8sxStatus::Ok {
+                            break;
+                        }
+                        if self.panel_mcu.mstp_tpu()
+                            || (self.panel_mcu.io[(IO_TSTR - IO_BASE) as usize] & 0x08) == 0
+                            || (self.panel_mcu.io[(IO_TIER_3 - IO_BASE) as usize] & 0x01) == 0
+                        {
+                            cleared = true;
+                            break;
+                        }
+                        let prio = self.panel_mcu.irq_prio(&self.panel_cpu, IPR_OFF_TPU3, 0);
+                        let (cpu, mut pbus) = self.split_panel();
+                        if cpu.irq(&mut pbus, VEC_TGI3A, prio) {
+                            cleared = true;
+                            break;
                         }
                     }
                 }
@@ -2907,56 +2860,72 @@ impl Board {
         }
     }
 
+    fn main_sci_ref(&self, idx: u32) -> &Sci {
+        match idx {
+            0 => &self.main_sci5,
+            1 => &self.main_sci2,
+            2 => &self.main_sci4,
+            _ => &self.main_sci6,
+        }
+    }
+
     #[allow(clippy::similar_names)]
     fn try_main_sci_irq(&mut self, idx: u32) -> bool {
         if cpu_faulted(&self.main_cpu) {
             return false;
         }
-        let (cpu, mut mbus) = self.split_main();
         let (vec_rxi, vec_txi, ipr_off, ipr_shift) = {
-            let s = mbus.sci_by_idx(idx);
+            let s = self.main_sci_ref(idx);
             (s.vec_rxi, s.vec_txi, s.ipr_offset, s.ipr_shift)
         };
-        if (mbus.sci_by_idx(idx).scr & SCI_SCR_RIE) != 0
-            && (mbus.sci_by_idx(idx).ssr & SCI_SSR_RDRF) != 0
+        if (self.main_sci_ref(idx).scr & SCI_SCR_RIE) != 0
+            && (self.main_sci_ref(idx).ssr & SCI_SSR_RDRF) != 0
         {
-            let mut prio = mbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
-            if cpu.irq(&mut mbus, vec_rxi, prio) {
-                return true;
+            let prio = self.main_mcu.irq_prio(&self.main_cpu, ipr_off, ipr_shift);
+            {
+                let (cpu, mut mbus) = self.split_main();
+                if cpu.irq(&mut mbus, vec_rxi, prio) {
+                    return true;
+                }
             }
-            if cpu.status == H8sxStatus::Ok {
+            if self.main_cpu.status == H8sxStatus::Ok {
                 for _ in 0..IRQ_UNMASK_RETRY_STEPS {
-                    if cpu.step(&mut mbus) != H8sxStatus::Ok {
+                    if self.run_main_fast(1, None) != H8sxStatus::Ok {
                         return false;
                     }
-                    let s = mbus.sci_by_idx(idx);
+                    let s = self.main_sci_ref(idx);
                     if (s.scr & SCI_SCR_RIE) == 0 || (s.ssr & SCI_SSR_RDRF) == 0 {
                         break;
                     }
-                    prio = mbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
+                    let prio = self.main_mcu.irq_prio(&self.main_cpu, ipr_off, ipr_shift);
+                    let (cpu, mut mbus) = self.split_main();
                     if cpu.irq(&mut mbus, vec_rxi, prio) {
                         return true;
                     }
                 }
             }
         }
-        if (mbus.sci_by_idx(idx).scr & SCI_SCR_TIE) != 0
-            && (mbus.sci_by_idx(idx).ssr & SCI_SSR_TDRE) != 0
+        if (self.main_sci_ref(idx).scr & SCI_SCR_TIE) != 0
+            && (self.main_sci_ref(idx).ssr & SCI_SSR_TDRE) != 0
         {
-            let mut prio = mbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
-            if cpu.irq(&mut mbus, vec_txi, prio) {
-                return true;
+            let prio = self.main_mcu.irq_prio(&self.main_cpu, ipr_off, ipr_shift);
+            {
+                let (cpu, mut mbus) = self.split_main();
+                if cpu.irq(&mut mbus, vec_txi, prio) {
+                    return true;
+                }
             }
-            if cpu.status == H8sxStatus::Ok {
+            if self.main_cpu.status == H8sxStatus::Ok {
                 for _ in 0..IRQ_UNMASK_RETRY_STEPS {
-                    if cpu.step(&mut mbus) != H8sxStatus::Ok {
+                    if self.run_main_fast(1, None) != H8sxStatus::Ok {
                         return false;
                     }
-                    let s = mbus.sci_by_idx(idx);
+                    let s = self.main_sci_ref(idx);
                     if (s.scr & SCI_SCR_TIE) == 0 || (s.ssr & SCI_SSR_TDRE) == 0 {
                         break;
                     }
-                    prio = mbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
+                    let prio = self.main_mcu.irq_prio(&self.main_cpu, ipr_off, ipr_shift);
+                    let (cpu, mut mbus) = self.split_main();
                     if cpu.irq(&mut mbus, vec_txi, prio) {
                         return true;
                     }
@@ -3072,47 +3041,58 @@ impl Board {
             return;
         }
         self.panel_sci4.advance_hw();
-        let (cpu, mut pbus) = self.split_panel();
         let (vec_rxi, vec_txi, ipr_off, ipr_shift) = (
-            pbus.sci4.vec_rxi,
-            pbus.sci4.vec_txi,
-            pbus.sci4.ipr_offset,
-            pbus.sci4.ipr_shift,
+            self.panel_sci4.vec_rxi,
+            self.panel_sci4.vec_txi,
+            self.panel_sci4.ipr_offset,
+            self.panel_sci4.ipr_shift,
         );
-        if (pbus.sci4.scr & SCI_SCR_RIE) != 0 && (pbus.sci4.ssr & SCI_SSR_RDRF) != 0 {
-            let mut prio = pbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
-            if cpu.irq(&mut pbus, vec_rxi, prio) {
-                return;
+        if (self.panel_sci4.scr & SCI_SCR_RIE) != 0 && (self.panel_sci4.ssr & SCI_SSR_RDRF) != 0 {
+            let prio = self.panel_mcu.irq_prio(&self.panel_cpu, ipr_off, ipr_shift);
+            {
+                let (cpu, mut pbus) = self.split_panel();
+                if cpu.irq(&mut pbus, vec_rxi, prio) {
+                    return;
+                }
             }
-            if cpu.status == H8sxStatus::Ok {
+            if self.panel_cpu.status == H8sxStatus::Ok {
                 for _ in 0..IRQ_UNMASK_RETRY_STEPS {
-                    if cpu.step(&mut pbus) != H8sxStatus::Ok {
+                    if self.run_panel_fast(1) != H8sxStatus::Ok {
                         return;
                     }
-                    if (pbus.sci4.scr & SCI_SCR_RIE) == 0 || (pbus.sci4.ssr & SCI_SSR_RDRF) == 0 {
+                    if (self.panel_sci4.scr & SCI_SCR_RIE) == 0
+                        || (self.panel_sci4.ssr & SCI_SSR_RDRF) == 0
+                    {
                         break;
                     }
-                    prio = pbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
+                    let prio = self.panel_mcu.irq_prio(&self.panel_cpu, ipr_off, ipr_shift);
+                    let (cpu, mut pbus) = self.split_panel();
                     if cpu.irq(&mut pbus, vec_rxi, prio) {
                         return;
                     }
                 }
             }
         }
-        if (pbus.sci4.scr & SCI_SCR_TIE) != 0 && (pbus.sci4.ssr & SCI_SSR_TDRE) != 0 {
-            let mut prio = pbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
-            if cpu.irq(&mut pbus, vec_txi, prio) {
-                return;
+        if (self.panel_sci4.scr & SCI_SCR_TIE) != 0 && (self.panel_sci4.ssr & SCI_SSR_TDRE) != 0 {
+            let prio = self.panel_mcu.irq_prio(&self.panel_cpu, ipr_off, ipr_shift);
+            {
+                let (cpu, mut pbus) = self.split_panel();
+                if cpu.irq(&mut pbus, vec_txi, prio) {
+                    return;
+                }
             }
-            if cpu.status == H8sxStatus::Ok {
+            if self.panel_cpu.status == H8sxStatus::Ok {
                 for _ in 0..IRQ_UNMASK_RETRY_STEPS {
-                    if cpu.step(&mut pbus) != H8sxStatus::Ok {
+                    if self.run_panel_fast(1) != H8sxStatus::Ok {
                         return;
                     }
-                    if (pbus.sci4.scr & SCI_SCR_TIE) == 0 || (pbus.sci4.ssr & SCI_SSR_TDRE) == 0 {
+                    if (self.panel_sci4.scr & SCI_SCR_TIE) == 0
+                        || (self.panel_sci4.ssr & SCI_SSR_TDRE) == 0
+                    {
                         break;
                     }
-                    prio = pbus.mcu.irq_prio(cpu, ipr_off, ipr_shift);
+                    let prio = self.panel_mcu.irq_prio(&self.panel_cpu, ipr_off, ipr_shift);
+                    let (cpu, mut pbus) = self.split_panel();
                     if cpu.irq(&mut pbus, vec_txi, prio) {
                         return;
                     }
@@ -3774,6 +3754,7 @@ struct MainBus<'a, 'f, 'o, 'h, 'ah> {
 }
 
 impl MainBus<'_, '_, '_, '_, '_> {
+    #[cfg(feature = "observer")]
     fn sci_by_idx(&self, idx: u32) -> &Sci {
         match idx {
             0 => self.sci5,
@@ -4229,5 +4210,585 @@ impl H8sxBus for PanelBus<'_> {
             LCD_FB_ADDR,
             LCD_FB_ADDR + LCD_FB_SIZE as u32,
         ))
+    }
+}
+
+fn addr_stopped_io(io: &[u8; IO_SIZE], addr: u32) -> bool {
+    let hi_a = io[(IO_MSTPCRA_HI - IO_BASE) as usize];
+    let lo_a = io[(IO_MSTPCRA_LO - IO_BASE) as usize];
+    let hi_b = io[(IO_MSTPCRB_HI - IO_BASE) as usize];
+    let hi_c = io[(IO_MSTPCRC_HI - IO_BASE) as usize];
+    if (0x00ff_ea40..=0x00ff_ea4b).contains(&addr) {
+        return (hi_c & MSTPC_HI_TMR45) != 0;
+    }
+    if (0x00ff_ea50..=0x00ff_ea5b).contains(&addr) {
+        return (hi_c & MSTPC_HI_TMR67) != 0;
+    }
+    if (0x00ff_f600..=0x00ff_f606).contains(&addr) || addr == 0x00ff_f608 || addr == 0x00ff_f60c {
+        return (hi_c & MSTPC_HI_SCI5) != 0;
+    }
+    if (0x00ff_f610..=0x00ff_f616).contains(&addr) || addr == 0x00ff_f618 {
+        return (hi_c & MSTPC_HI_SCI6) != 0;
+    }
+    if (0x00ff_ff60..=0x00ff_ff66).contains(&addr) || addr == 0x00ff_fe84 {
+        return (hi_b & MSTPB_HI_SCI2) != 0;
+    }
+    if (0x00ff_fe90..=0x00ff_fe96).contains(&addr) {
+        return (hi_b & MSTPB_HI_SCI4) != 0;
+    }
+    if (0x00ff_fec0..=0x00ff_fecb).contains(&addr) {
+        return (hi_a & MSTPA_HI_TMR23) != 0;
+    }
+    if (0x00ff_ffb0..=0x00ff_ffbb).contains(&addr) {
+        return (hi_a & MSTPA_HI_TMR01) != 0;
+    }
+    if (0x00ff_ff68..=0x00ff_ff6a).contains(&addr) {
+        return (lo_a & MSTPA_LO_DAC) != 0;
+    }
+    if (0x00ff_ff90..=0x00ff_ffa1).contains(&addr) {
+        return (lo_a & MSTPA_LO_ADC) != 0;
+    }
+    if (0x00ff_ffbc..=0x00ff_ffbd).contains(&addr)
+        || (0x00ff_ffc0..=0x00ff_ffcf).contains(&addr)
+        || (0x00ff_ffd0..=0x00ff_ffdb).contains(&addr)
+        || (0x00ff_ffe0..=0x00ff_ffeb).contains(&addr)
+        || (0x00ff_fff0..=0x00ff_ffff).contains(&addr)
+        || (0x00ff_fee0..=0x00ff_feeb).contains(&addr)
+        || (0x00ff_fef0..=0x00ff_fefb).contains(&addr)
+    {
+        return (lo_a & MSTPA_LO_TPU) != 0;
+    }
+    false
+}
+
+fn wdt_advance_parts(wdt: &mut Wdt, io: &mut [u8; IO_SIZE], cpu: &mut H8sxCpu, units: u32) -> bool {
+    const DIVISORS: [u32; 8] = [2, 64, 128, 512, 2_048, 8_192, 32_768, 131_072];
+    if (wdt.tcsr & 0x20) == 0 {
+        return false;
+    }
+    let period = 5 * DIVISORS[(wdt.tcsr & 7) as usize];
+    wdt.phase = wdt.phase.wrapping_add(units);
+    let ticks = u32::from(wdt.tcnt) + wdt.phase / period;
+    wdt.phase %= period;
+    wdt.tcnt = ticks as u8;
+    io[(IO_WDT_TCNT - IO_BASE) as usize] = wdt.tcnt;
+    let expired = if wdt.timeout_ms != 0 {
+        wdt.ms_since_kick >= wdt.timeout_ms
+    } else {
+        ticks >= 256
+    };
+    if expired {
+        wdt.tcsr |= 0x80;
+        io[(IO_WDT_TCSR - IO_BASE) as usize] = wdt.tcsr;
+        wdt.overflow_count = wdt.overflow_count.wrapping_add(1);
+        cpu.status = H8sxStatus::FaultWdt;
+        cpu.fault_pc = cpu.pc;
+        cpu.fault_word = 0;
+        return true;
+    }
+    false
+}
+
+fn wdt_sync_parts(wdt: &mut Wdt, io: &mut [u8; IO_SIZE], cpu: &mut H8sxCpu) -> bool {
+    if wdt.slice_insns == 0 {
+        return false;
+    }
+    let elapsed = cpu.insns.saturating_sub(wdt.slice_start);
+    let now = if elapsed >= u64::from(wdt.slice_insns) {
+        wdt.slice_units
+    } else {
+        ((elapsed * u64::from(wdt.slice_units)) / u64::from(wdt.slice_insns)) as u32
+    };
+    let delta = now.saturating_sub(wdt.charged);
+    wdt.charged = now;
+    wdt_advance_parts(wdt, io, cpu, delta)
+}
+
+fn wdt_write16_parts(
+    wdt: &mut Wdt,
+    io: &mut [u8; IO_SIZE],
+    cpu: &mut H8sxCpu,
+    addr: u32,
+    val: u16,
+) -> bool {
+    let hi = (val >> 8) as u8;
+    let lo = (val & 0xff) as u8;
+    if addr == IO_WDT_WRITE {
+        if wdt_sync_parts(wdt, io, cpu) {
+            return true;
+        }
+        if hi == 0xa5 {
+            if (lo & 0x20) != 0 && (wdt.tcsr & 0x20) == 0 {
+                wdt.ms_since_kick = 0;
+            }
+            if (lo & 0x20) == 0 {
+                wdt.tcnt = 0;
+                io[(IO_WDT_TCNT - IO_BASE) as usize] = 0;
+            }
+            if ((lo ^ wdt.tcsr) & 0x27) != 0 {
+                wdt.phase = 0;
+            }
+            wdt.tcsr = lo;
+            io[(IO_WDT_TCSR - IO_BASE) as usize] = lo;
+        } else if hi == 0x5a {
+            wdt.tcnt = lo;
+            wdt.phase = 0;
+            wdt.kick_count = wdt.kick_count.wrapping_add(1);
+            wdt.ms_since_kick = 0;
+            io[(IO_WDT_TCNT - IO_BASE) as usize] = lo;
+        }
+        return true;
+    }
+    if addr == IO_WDT_RSTCSR {
+        if hi == 0xa5 {
+            if (lo & 0x80) == 0 {
+                wdt.rstcsr &= 0x7f;
+            }
+        } else if hi == 0x5a {
+            wdt.rstcsr = (wdt.rstcsr & 0x80) | (lo & 0x60);
+        }
+        io[(IO_WDT_RSTCSR_R - IO_BASE) as usize] = wdt.rstcsr;
+        return true;
+    }
+    false
+}
+
+struct McuIoRef<'a> {
+    wdt: &'a mut Wdt,
+    invalid_writes: &'a mut u32,
+    io_ext: &'a mut [u8; IO_EXT_SIZE],
+    io: &'a mut [u8; IO_SIZE],
+}
+
+impl McuIoRef<'_> {
+    fn addr_stopped(&self, addr: u32) -> bool {
+        addr_stopped_io(self.io, addr)
+    }
+
+    fn wdt_write16(&mut self, cpu: &mut H8sxCpu, addr: u32, val: u16) -> bool {
+        wdt_write16_parts(self.wdt, self.io, cpu, addr, val)
+    }
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct MainSlowBus<'a, 'h, 'ah> {
+    mcu: McuIoRef<'a>,
+    flash: &'a [u8; FLASH_SIZE],
+    fram: &'a mut Fram,
+    sci5: &'a mut Sci,
+    sci2: &'a mut Sci,
+    sci4: &'a mut Sci,
+    sci6: &'a mut Sci,
+    fc50: &'a Fc50,
+    atas: &'a Atas,
+    dc_power_good: bool,
+    key_mask: u32,
+    mic_ptt: bool,
+    data_ptt: bool,
+    cw_dot: bool,
+    cw_dash: bool,
+    tx_req: bool,
+    adc_alc: u8,
+    adc_rev_power: u8,
+    adc_fwd_power: u8,
+    adc_fm_smeter: u8,
+    adc_id_current: u8,
+    adc_vdd: u8,
+    rf_scope_enabled: bool,
+    sim_ms: u64,
+    dsp: Option<&'a mut DspBoard>,
+    dsp_aot: Option<&'h mut (dyn C674xAotHook + 'ah)>,
+    dsp_entry_pc: u32,
+    dsp_in_reset: &'a mut bool,
+    dsp_f0_pending: &'a mut u8,
+    dsp_rx_unmuted: bool,
+    dsp_sync_slices: &'a mut u8,
+    dsp_target_cycles: &'a mut u64,
+}
+
+impl MainSlowBus<'_, '_, '_> {
+    fn find_sci(&self, addr: u32) -> Option<(&Sci, u32)> {
+        if addr >= self.sci5.base_addr && addr < self.sci5.base_addr + 7 {
+            return Some((self.sci5, addr - self.sci5.base_addr));
+        }
+        if addr >= self.sci2.base_addr && addr < self.sci2.base_addr + 7 {
+            return Some((self.sci2, addr - self.sci2.base_addr));
+        }
+        if addr >= self.sci4.base_addr && addr < self.sci4.base_addr + 7 {
+            return Some((self.sci4, addr - self.sci4.base_addr));
+        }
+        if addr >= self.sci6.base_addr && addr < self.sci6.base_addr + 7 {
+            return Some((self.sci6, addr - self.sci6.base_addr));
+        }
+        None
+    }
+    fn find_sci_mut(&mut self, addr: u32) -> Option<(&mut Sci, u32)> {
+        if addr >= self.sci5.base_addr && addr < self.sci5.base_addr + 7 {
+            let off = addr - self.sci5.base_addr;
+            return Some((self.sci5, off));
+        }
+        if addr >= self.sci2.base_addr && addr < self.sci2.base_addr + 7 {
+            let off = addr - self.sci2.base_addr;
+            return Some((self.sci2, off));
+        }
+        if addr >= self.sci4.base_addr && addr < self.sci4.base_addr + 7 {
+            let off = addr - self.sci4.base_addr;
+            return Some((self.sci4, off));
+        }
+        if addr >= self.sci6.base_addr && addr < self.sci6.base_addr + 7 {
+            let off = addr - self.sci6.base_addr;
+            return Some((self.sci6, off));
+        }
+        None
+    }
+    fn handle_adc_start(&mut self, ram: &[u8], adcsr: u8) {
+        let mut ch = [0u8; 8];
+        let tx_active = (ram[(0x00ff_2011 - RAM_BASE) as usize] & 0x80) != 0;
+        let scope_active = ram[(0x00ff_8a57 - RAM_BASE) as usize];
+        ch[0] = self.adc_alc;
+        if tx_active && self.atas.attached {
+            ch[2] = self.adc_fwd_power;
+            ch[1] = rev_adc_for_swr10_ram(ram, self.adc_fwd_power, self.atas.swr10);
+        } else if tx_active && self.fc50.attached && self.fc50.antenna_swr10 >= 10 {
+            ch[2] = self.adc_fwd_power;
+            ch[1] = rev_adc_for_swr10_ram(ram, self.adc_fwd_power, self.fc50.swr10);
+        } else {
+            ch[1] = self.adc_rev_power;
+            ch[2] = if tx_active {
+                self.adc_fwd_power
+            } else {
+                self.adc_fm_smeter
+            };
+        }
+        if self.rf_scope_enabled && !tx_active && scope_active != 0 {
+            let o = (0x00ff_8a3c - RAM_BASE) as usize;
+            let freq_hz = u32::from_be_bytes([ram[o], ram[o + 1], ram[o + 2], ram[o + 3]]);
+            ch[3] = synthetic_rf_scope_adc(freq_hz, self.sim_ms);
+        } else {
+            ch[3] = self.adc_id_current;
+        }
+        ch[4] = self.adc_vdd;
+        for (i, &sample) in ch.iter().enumerate() {
+            let reg_off = (IO_ADDRA - IO_BASE) as usize + i * 2;
+            self.mcu.io[reg_off] = sample;
+            self.mcu.io[reg_off + 1] = 0;
+        }
+        self.mcu.io[(IO_ADCSR - IO_BASE) as usize] = (adcsr & 0xdf) | 0x80;
+    }
+    fn write8_impl(&mut self, cpu: Option<&mut H8sxCpu>, ram: &mut [u8], addr: u32, mut val: u8) {
+        let addr = addr & ADDR_MASK;
+        if addr < RAM_BASE || (addr >= RAM_BASE + RAM_SIZE as u32 && addr < IO_EXT_BASE) {
+            *self.mcu.invalid_writes = self.mcu.invalid_writes.wrapping_add(1);
+            return;
+        }
+        if addr >= RAM_BASE && addr < RAM_BASE + RAM_SIZE as u32 {
+            ram[(addr - RAM_BASE) as usize] = val;
+            return;
+        }
+        if addr >= IO_EXT_BASE && addr < IO_EXT_BASE + IO_EXT_SIZE as u32 {
+            if self.mcu.addr_stopped(addr) {
+                return;
+            }
+            self.mcu.io_ext[(addr - IO_EXT_BASE) as usize] = val;
+            return;
+        }
+        if addr >= IO_BASE {
+            if self.mcu.addr_stopped(addr) {
+                return;
+            }
+            if let Some((sci, off)) = self.find_sci_mut(addr) {
+                sci.write(off, val);
+                return;
+            }
+            if addr == IO_SCKCR_HI {
+                val &= 0x07;
+            } else if addr == IO_SCKCR_LO {
+                val &= 0x77;
+            }
+            let prev_io = self.mcu.io[(addr - IO_BASE) as usize];
+            self.mcu.io[(addr - IO_BASE) as usize] = val;
+            match addr {
+                IO_INTCR => {
+                    if let Some(c) = cpu {
+                        c.intm = (val >> 4) & 0x03;
+                    }
+                }
+                IO_PIDR => {
+                    if let Some(dsp) = self.dsp.as_deref_mut() {
+                        let prev_drst = (prev_io & 0x80) != 0;
+                        let next_drst = (val & 0x80) != 0;
+                        if prev_drst && !next_drst {
+                            if dsp.cpu.cycle < *self.dsp_target_cycles {
+                                let delta = *self.dsp_target_cycles - dsp.cpu.cycle;
+                                let _ =
+                                    dsp.step_cycles_with_aot(delta, self.dsp_aot.as_deref_mut());
+                            }
+                            *self.dsp_in_reset = true;
+                            *self.dsp_sync_slices = 0;
+                        } else if !prev_drst && next_drst && *self.dsp_in_reset {
+                            *self.dsp_in_reset = false;
+                            dsp_reset_attached_parts(
+                                dsp,
+                                self.dsp_entry_pc,
+                                self.dsp_rx_unmuted,
+                                self.dsp_target_cycles,
+                                self.dsp_f0_pending,
+                                self.dsp_sync_slices,
+                            );
+                        }
+                    }
+                }
+                IO_PFDR => {
+                    let _ = self.fram.portf_write(val);
+                }
+                IO_ADCSR if (val & 0x20) != 0 => {
+                    self.handle_adc_start(ram, val);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl H8sxSlowBus for MainSlowBus<'_, '_, '_> {
+    fn slow_read8(&mut self, ram: &[u8], addr: u32) -> u8 {
+        let addr = addr & ADDR_MASK;
+        if (addr as usize) < FLASH_SIZE {
+            return self.flash[addr as usize];
+        }
+        if addr >= RAM_BASE && addr < RAM_BASE + RAM_SIZE as u32 {
+            return ram[(addr - RAM_BASE) as usize];
+        }
+        if addr >= IO_EXT_BASE && addr < IO_EXT_BASE + IO_EXT_SIZE as u32 {
+            if self.mcu.addr_stopped(addr) {
+                return 0;
+            }
+            return self.mcu.io_ext[(addr - IO_EXT_BASE) as usize];
+        }
+        if addr >= IO_BASE {
+            if self.mcu.addr_stopped(addr) {
+                return 0;
+            }
+            if let Some((sci, off)) = self.find_sci(addr) {
+                return sci.read(off);
+            }
+            return match addr {
+                IO_PORT1 => {
+                    let mut v = 0x7fu8;
+                    if !self.dc_power_good {
+                        v &= !0x04;
+                    }
+                    if (self.key_mask & (1u32 << (KeyId::Power as u32))) != 0 {
+                        v &= !0x08;
+                    }
+                    v
+                }
+                IO_PORT2 => {
+                    let mut v = 0xffu8;
+                    if self.mic_ptt {
+                        v &= !0x80;
+                    }
+                    if self.tx_req {
+                        v &= !0x40;
+                    }
+                    if self.data_ptt {
+                        v &= !0x10;
+                    }
+                    if self.cw_dot {
+                        v &= !0x08;
+                    }
+                    if self.cw_dash {
+                        v &= !0x04;
+                    }
+                    v
+                }
+                IO_PORTA => {
+                    if self.atas.attached && self.atas.overcurrent {
+                        0x80
+                    } else {
+                        0x00
+                    }
+                }
+                IO_PORTB => 0xff,
+                IO_PORTI => {
+                    if self.fc50.attached {
+                        0xf9
+                    } else {
+                        0xfd
+                    }
+                }
+                IO_PORTF => {
+                    let pfdr = self.mcu.io[(IO_PFDR - IO_BASE) as usize];
+                    (pfdr & !FRAM_PIN_MISO) | self.fram.miso_pin_bit()
+                }
+                _ => self.mcu.io[(addr - IO_BASE) as usize],
+            };
+        }
+        0xff
+    }
+    fn slow_write8(&mut self, ram: &mut [u8], addr: u32, val: u8) {
+        self.write8_impl(None, ram, addr, val);
+    }
+    fn slow_write8_with_cpu(&mut self, cpu: &mut H8sxCpu, ram: &mut [u8], addr: u32, val: u8) {
+        self.write8_impl(Some(cpu), ram, addr, val);
+    }
+    fn slow_write16_with_cpu(&mut self, cpu: &mut H8sxCpu, ram: &mut [u8], addr: u32, val: u16) {
+        let addr = addr & ADDR_MASK;
+        if self.mcu.wdt_write16(cpu, addr, val) {
+            return;
+        }
+        self.write8_impl(Some(cpu), ram, addr, (val >> 8) as u8);
+        self.write8_impl(Some(cpu), ram, addr.wrapping_add(1) & ADDR_MASK, val as u8);
+    }
+}
+
+struct PanelSlowBus<'a> {
+    mcu: McuIoRef<'a>,
+    flash: &'a [u8; FLASH_SIZE],
+    sci4: &'a mut Sci,
+    enc1_count: &'a mut u16,
+    enc2_count: &'a mut u16,
+    enc3_count: &'a mut u16,
+    lcd_write_count: &'a mut u32,
+    dc_power_good: bool,
+    key_mask: u32,
+    panel_adc_an0: u8,
+}
+
+impl PanelSlowBus<'_> {
+    fn handle_adc_start(&mut self, adcsr: u8) {
+        let mut ch = [0u8; 8];
+        ch[0] = self.panel_adc_an0;
+        for (i, &sample) in ch.iter().enumerate() {
+            let reg_off = (IO_ADDRA - IO_BASE) as usize + i * 2;
+            self.mcu.io[reg_off] = sample;
+            self.mcu.io[reg_off + 1] = 0;
+        }
+        self.mcu.io[(IO_ADCSR - IO_BASE) as usize] = (adcsr & 0xdf) | 0x80;
+    }
+    fn write8_impl(&mut self, cpu: Option<&mut H8sxCpu>, ram: &mut [u8], addr: u32, mut val: u8) {
+        let addr = addr & ADDR_MASK;
+        if addr < RAM_BASE || (addr >= RAM_BASE + RAM_SIZE as u32 && addr < IO_EXT_BASE) {
+            *self.mcu.invalid_writes = self.mcu.invalid_writes.wrapping_add(1);
+            return;
+        }
+        if addr >= RAM_BASE && addr < RAM_BASE + RAM_SIZE as u32 {
+            ram[(addr - RAM_BASE) as usize] = val;
+            if addr >= LCD_FB_ADDR && addr < LCD_FB_ADDR + LCD_FB_SIZE as u32 {
+                *self.lcd_write_count = self.lcd_write_count.wrapping_add(1);
+            }
+            return;
+        }
+        if addr >= IO_EXT_BASE && addr < IO_EXT_BASE + IO_EXT_SIZE as u32 {
+            if self.mcu.addr_stopped(addr) {
+                return;
+            }
+            self.mcu.io_ext[(addr - IO_EXT_BASE) as usize] = val;
+            return;
+        }
+        if addr >= IO_BASE {
+            if self.mcu.addr_stopped(addr) {
+                return;
+            }
+            if addr >= self.sci4.base_addr && addr < self.sci4.base_addr + 7 {
+                self.sci4.write(addr - self.sci4.base_addr, val);
+                return;
+            }
+            if addr == IO_SCKCR_HI {
+                val &= 0x07;
+            } else if addr == IO_SCKCR_LO {
+                val &= 0x77;
+            }
+            self.mcu.io[(addr - IO_BASE) as usize] = val;
+            match addr {
+                IO_INTCR => {
+                    if let Some(c) = cpu {
+                        c.intm = (val >> 4) & 0x03;
+                    }
+                }
+                IO_ADCSR if (val & 0x20) != 0 => {
+                    self.handle_adc_start(val);
+                }
+                IO_TPU_TCNT_1 => {
+                    *self.enc1_count = (*self.enc1_count & 0x00ff) | (u16::from(val) << 8);
+                }
+                addr if addr == IO_TPU_TCNT_1 + 1 => {
+                    *self.enc1_count = (*self.enc1_count & 0xff00) | u16::from(val);
+                }
+                IO_TPU_TCNT_2 => {
+                    *self.enc2_count = (*self.enc2_count & 0x00ff) | (u16::from(val) << 8);
+                }
+                addr if addr == IO_TPU_TCNT_2 + 1 => {
+                    *self.enc2_count = (*self.enc2_count & 0xff00) | u16::from(val);
+                }
+                IO_PANEL_ENC3 => {
+                    *self.enc3_count = (*self.enc3_count & 0x00ff) | (u16::from(val) << 8);
+                }
+                addr if addr == IO_PANEL_ENC3 + 1 => {
+                    *self.enc3_count = (*self.enc3_count & 0xff00) | u16::from(val);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl H8sxSlowBus for PanelSlowBus<'_> {
+    fn slow_read8(&mut self, ram: &[u8], addr: u32) -> u8 {
+        let addr = addr & ADDR_MASK;
+        if (addr as usize) < FLASH_SIZE {
+            return self.flash[addr as usize];
+        }
+        if addr >= RAM_BASE && addr < RAM_BASE + RAM_SIZE as u32 {
+            return ram[(addr - RAM_BASE) as usize];
+        }
+        if addr >= IO_EXT_BASE && addr < IO_EXT_BASE + IO_EXT_SIZE as u32 {
+            if self.mcu.addr_stopped(addr) {
+                return 0;
+            }
+            return self.mcu.io_ext[(addr - IO_EXT_BASE) as usize];
+        }
+        if addr >= IO_BASE {
+            if self.mcu.addr_stopped(addr) {
+                return 0;
+            }
+            if addr >= self.sci4.base_addr && addr < self.sci4.base_addr + 7 {
+                return self.sci4.read(addr - self.sci4.base_addr);
+            }
+            return match addr {
+                IO_PORT1 => {
+                    if self.dc_power_good {
+                        0xff
+                    } else {
+                        0xfe
+                    }
+                }
+                IO_PANEL_KEYS0 => !(self.key_mask & 0xff) as u8,
+                IO_PORTF => !((self.key_mask >> 8) & 0x1f) as u8,
+                IO_PANEL_P2 => 0xff,
+                IO_TPU_TCNT_1 => (*self.enc1_count >> 8) as u8,
+                addr if addr == IO_TPU_TCNT_1 + 1 => *self.enc1_count as u8,
+                IO_TPU_TCNT_2 => (*self.enc2_count >> 8) as u8,
+                addr if addr == IO_TPU_TCNT_2 + 1 => *self.enc2_count as u8,
+                IO_PANEL_ENC3 => (*self.enc3_count >> 8) as u8,
+                addr if addr == IO_PANEL_ENC3 + 1 => *self.enc3_count as u8,
+                _ => self.mcu.io[(addr - IO_BASE) as usize],
+            };
+        }
+        0xff
+    }
+    fn slow_write8(&mut self, ram: &mut [u8], addr: u32, val: u8) {
+        self.write8_impl(None, ram, addr, val);
+    }
+    fn slow_write8_with_cpu(&mut self, cpu: &mut H8sxCpu, ram: &mut [u8], addr: u32, val: u8) {
+        self.write8_impl(Some(cpu), ram, addr, val);
+    }
+    fn slow_write16_with_cpu(&mut self, cpu: &mut H8sxCpu, ram: &mut [u8], addr: u32, val: u16) {
+        let addr = addr & ADDR_MASK;
+        if self.mcu.wdt_write16(cpu, addr, val) {
+            return;
+        }
+        self.write8_impl(Some(cpu), ram, addr, (val >> 8) as u8);
+        self.write8_impl(Some(cpu), ram, addr.wrapping_add(1) & ADDR_MASK, val as u8);
     }
 }

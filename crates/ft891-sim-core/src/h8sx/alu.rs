@@ -1,23 +1,25 @@
 //! H8SX ALU, flag computation, shifts/rotates, bit operations, and generalized
 //! effective-address decoding helpers.
 
+#![allow(clippy::inline_always)]
+
 use super::{ADDR_MASK, CCR_C, CCR_H, CCR_N, CCR_V, CCR_Z, H8sxBus, H8sxCpu, ObsHook};
 
 /// Post-increment/decrement register update produced by [`H8sxCpu::decode_h8sx_ea`].
 pub(crate) type PostUpdate = Option<(usize, i32)>;
 
-#[inline]
+#[inline(always)]
 pub(crate) const fn sext16_addr(a: u16) -> u32 {
     (a as i16 as i32 as u32) & ADDR_MASK
 }
 
 impl H8sxCpu {
-    #[inline]
+    #[inline(always)]
     pub(crate) const fn aa8_addr(&self, a: u8) -> u32 {
         ((self.sbr & 0xffff_ff00) | (a as u32)) & ADDR_MASK
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn set_nz_v0_8(&mut self, r: u8) {
         let mut f = self.ccr & !(CCR_N | CCR_Z | CCR_V);
         if (r & 0x80) != 0 {
@@ -29,7 +31,7 @@ impl H8sxCpu {
         self.ccr = f;
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn set_nz_v0_16(&mut self, r: u16) {
         let mut f = self.ccr & !(CCR_N | CCR_Z | CCR_V);
         if (r & 0x8000) != 0 {
@@ -41,7 +43,7 @@ impl H8sxCpu {
         self.ccr = f;
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn set_nz_v0_32(&mut self, r: u32) {
         let mut f = self.ccr & !(CCR_N | CCR_Z | CCR_V);
         if (r & 0x8000_0000) != 0 {
@@ -289,6 +291,7 @@ impl H8sxCpu {
         v
     }
 
+    #[inline(always)]
     pub(crate) const fn cond_true(&self, cc: u8) -> bool {
         let c = (self.ccr & CCR_C) != 0;
         let v = (self.ccr & CCR_V) != 0;
@@ -704,7 +707,7 @@ impl H8sxCpu {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn apply_post(&mut self, post: PostUpdate) {
         if let Some((reg, delta)) = post {
             self.er[reg] = self.er[reg].wrapping_add(delta as u32);

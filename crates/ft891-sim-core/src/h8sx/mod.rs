@@ -1,4 +1,5 @@
 //! Clean-room `#![no_std]` Rust port of the Renesas `H8SX/1653` CPU core.
+#![allow(clippy::inline_always)]
 //!
 //! Implements the H8/300H base ISA plus the H8SX extensions used by FT-891
 //! `MAIN 01-10`, `PANEL 01-01`, and H8SX GCC/assembly patches. All execution
@@ -129,6 +130,80 @@ pub trait H8sxBus {
     }
 }
 
+/// Cold slow-path bus for [`FastSliceBus`] (MMIO, watched RAM, unmapped reads/writes).
+pub trait H8sxSlowBus {
+    /// Slow-path 8-bit read (receives direct access to the MCU RAM slice for MMIO side effects).
+    fn slow_read8(&mut self, ram: &[u8], addr: u32) -> u8;
+    /// Slow-path 8-bit write without CPU access.
+    fn slow_write8(&mut self, ram: &mut [u8], addr: u32, val: u8);
+    /// Slow-path 8-bit write with CPU access.
+    fn slow_write8_with_cpu(&mut self, cpu: &mut H8sxCpu, ram: &mut [u8], addr: u32, val: u8);
+    /// Slow-path 16-bit write with CPU access.
+    fn slow_write16_with_cpu(&mut self, cpu: &mut H8sxCpu, ram: &mut [u8], addr: u32, val: u16);
+}
+
+/// Concrete unified fast-path bus hoisting direct flash and RAM slices.
+pub struct FastSliceBus<'a> {
+    /// Direct flash backing slice (empty when fast-bus is disabled).
+    pub flash: &'a [u8],
+    /// Base address of on-chip RAM (`0xff2000`).
+    pub ram_base: u32,
+    /// Direct mutable on-chip RAM backing slice.
+    pub ram: &'a mut [u8],
+    /// Fast-path enabled RAM length (`0` disables fast RAM bypass).
+    pub fast_ram_len: usize,
+    /// Watched RAM range start (inclusive).
+    pub watch_lo: u32,
+    /// Watched RAM range end (exclusive).
+    pub watch_hi: u32,
+    /// Cold MMIO / watched-RAM fallback handler.
+    pub slow: &'a mut dyn H8sxSlowBus,
+}
+
+impl H8sxBus for FastSliceBus<'_> {
+    #[inline(never)]
+    #[cold]
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.slow.slow_read8(self.ram, addr)
+    }
+    #[inline(never)]
+    #[cold]
+    fn write8(&mut self, addr: u32, val: u8) {
+        self.slow.slow_write8(self.ram, addr, val);
+    }
+    #[inline(never)]
+    #[cold]
+    fn write8_with_cpu(&mut self, cpu: &mut H8sxCpu, addr: u32, val: u8) {
+        self.slow.slow_write8_with_cpu(cpu, self.ram, addr, val);
+    }
+    #[inline(never)]
+    #[cold]
+    fn write16_with_cpu(&mut self, cpu: &mut H8sxCpu, addr: u32, val: u16) {
+        self.slow.slow_write16_with_cpu(cpu, self.ram, addr, val);
+    }
+    #[inline(always)]
+    fn fast_flash(&self) -> Option<&[u8]> {
+        if self.flash.is_empty() {
+            None
+        } else {
+            Some(self.flash)
+        }
+    }
+    #[inline(always)]
+    fn fast_ram(&mut self) -> Option<(u32, &mut [u8], u32, u32)> {
+        if self.fast_ram_len == 0 {
+            None
+        } else {
+            Some((
+                self.ram_base,
+                &mut self.ram[..self.fast_ram_len],
+                self.watch_lo,
+                self.watch_hi,
+            ))
+        }
+    }
+}
+
 /// Renesas `H8SX/1653` CPU architectural state.
 ///
 /// Derives [`Clone`] and [`Debug`] cleanly with no interior raw pointers so
@@ -171,7 +246,6 @@ pub struct H8sxCpu {
     #[cfg(feature = "observer")]
     pub exec_pc: u32,
     /// `true` while executing a `BRA/S` delay-slot instruction.
-    #[cfg(feature = "observer")]
     pub in_delay_slot: bool,
     /// Active IRQ/trap nesting depth (`0` = foreground).
     #[cfg(feature = "observer")]
@@ -212,7 +286,6 @@ impl H8sxCpu {
             insns: 0,
             #[cfg(feature = "observer")]
             exec_pc: 0,
-            #[cfg(feature = "observer")]
             in_delay_slot: false,
             #[cfg(feature = "observer")]
             irq_depth: 0,
@@ -225,7 +298,7 @@ impl H8sxCpu {
 
     /// Read an 8-bit register using H8SX 4-bit encoding:
     /// `0..=7 = R0H..R7H`, `8..=15 = R0L..R7L`.
-    #[inline]
+    #[inline(always)]
     pub const fn get_r8(&self, reg: u8) -> u8 {
         let v = self.er[(reg & 7) as usize];
         if (reg & 8) != 0 {
@@ -237,7 +310,7 @@ impl H8sxCpu {
 
     /// Write an 8-bit register using H8SX 4-bit encoding:
     /// `0..=7 = R0H..R7H`, `8..=15 = R0L..R7L`.
-    #[inline]
+    #[inline(always)]
     pub fn set_r8(&mut self, reg: u8, val: u8) {
         let slot = &mut self.er[(reg & 7) as usize];
         if (reg & 8) != 0 {
@@ -249,7 +322,7 @@ impl H8sxCpu {
 
     /// Read a 16-bit register using H8SX 4-bit encoding:
     /// `0..=7 = R0..R7`, `8..=15 = E0..E7`.
-    #[inline]
+    #[inline(always)]
     pub const fn get_r16(&self, reg: u8) -> u16 {
         let v = self.er[(reg & 7) as usize];
         if (reg & 8) != 0 {
@@ -261,7 +334,7 @@ impl H8sxCpu {
 
     /// Write a 16-bit register using H8SX 4-bit encoding:
     /// `0..=7 = R0..R7`, `8..=15 = E0..E7`.
-    #[inline]
+    #[inline(always)]
     pub fn set_r16(&mut self, reg: u8, val: u16) {
         let slot = &mut self.er[(reg & 7) as usize];
         if (reg & 8) != 0 {
@@ -272,13 +345,13 @@ impl H8sxCpu {
     }
 
     /// Read a 32-bit extended register (`ER0..ER7`).
-    #[inline]
+    #[inline(always)]
     pub const fn get_r32(&self, reg: u8) -> u32 {
         self.er[(reg & 7) as usize]
     }
 
     /// Write a 32-bit extended register (`ER0..ER7`).
-    #[inline]
+    #[inline(always)]
     pub fn set_r32(&mut self, reg: u8, val: u32) {
         self.er[(reg & 7) as usize] = val;
     }
@@ -317,10 +390,10 @@ impl H8sxCpu {
         self.status = H8sxStatus::Ok;
         self.fault_pc = 0;
         self.fault_word = 0;
+        self.in_delay_slot = false;
         #[cfg(feature = "observer")]
         {
             self.exec_pc = 0;
-            self.in_delay_slot = false;
             self.irq_depth = 0;
         }
         self.pc = self.vec_read32(bus, obs, 0) & ADDR_MASK;
@@ -348,22 +421,9 @@ impl H8sxCpu {
         }
     }
 
+    #[inline]
     fn step_inner(&mut self, bus: &mut impl H8sxBus, obs: &mut impl ObsHook) -> H8sxStatus {
-        if self.status == H8sxStatus::FaultWdt {
-            return self.status;
-        }
-        if self.sleeping {
-            self.cycles = self.cycles.wrapping_add(2);
-            return H8sxStatus::Sleep;
-        }
-        // A bus callback can expire the watchdog even when the instruction
-        // itself succeeds. Do not let the next instruction mask that fault.
-        let result = self.exec_one(bus, obs, false);
-        if self.status == H8sxStatus::FaultWdt {
-            self.status
-        } else {
-            result
-        }
+        self.run_loop(bus, obs, 1).1
     }
 
     /// Execute up to `max_insns` steps, stopping early if any step returns a
@@ -390,16 +450,40 @@ impl H8sxCpu {
         }
     }
 
-    fn run_inner(&mut self, bus: &mut impl H8sxBus, obs: &mut impl ObsHook, max_insns: u64) -> u64 {
+    #[inline(never)]
+    pub(crate) fn run_loop(
+        &mut self,
+        bus: &mut impl H8sxBus,
+        obs: &mut impl ObsHook,
+        max_insns: u64,
+    ) -> (u64, H8sxStatus) {
         let mut done = 0u64;
+        let mut last = H8sxStatus::Ok;
         while done < max_insns {
-            let st = self.step_inner(bus, obs);
+            if self.status == H8sxStatus::FaultWdt {
+                return (done + 1, self.status);
+            }
+            if self.sleeping {
+                self.cycles = self.cycles.wrapping_add(2);
+                return (done + 1, H8sxStatus::Sleep);
+            }
+            let result = self.exec_one(bus, obs);
+            last = if self.status == H8sxStatus::FaultWdt {
+                self.status
+            } else {
+                result
+            };
             done += 1;
-            if st != H8sxStatus::Ok {
+            if last != H8sxStatus::Ok {
                 break;
             }
         }
-        done
+        (done, last)
+    }
+
+    #[inline]
+    fn run_inner(&mut self, bus: &mut impl H8sxBus, obs: &mut impl ObsHook, max_insns: u64) -> u64 {
+        self.run_loop(bus, obs, max_insns).0
     }
 
     /// Deliver an interrupt vector (`0..=255`) at `priority` (`1..=7`, or `8` for NMI).
@@ -449,10 +533,10 @@ impl H8sxCpu {
         }
 
         let pre_pc = self.pc;
+        self.in_delay_slot = false;
         #[cfg(feature = "observer")]
         {
             self.exec_pc = pre_pc;
-            self.in_delay_slot = false;
         }
         self.sleeping = false;
         self.exc_push32(bus, obs, (u32::from(self.ccr) << 24) | (pre_pc & ADDR_MASK));
@@ -509,7 +593,7 @@ impl H8sxCpu {
 
     // --- Internal observed/unobserved memory and stack helpers ---
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bus_read8(
         &self,
         bus: &mut impl H8sxBus,
@@ -521,7 +605,7 @@ impl H8sxCpu {
         v
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bus_write8(
         &mut self,
         bus: &mut impl H8sxBus,
@@ -533,7 +617,7 @@ impl H8sxCpu {
         self.write8_cpu(bus, addr, val);
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bus_read16(
         &self,
         bus: &mut impl H8sxBus,
@@ -545,7 +629,7 @@ impl H8sxCpu {
         v
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bus_write16(
         &mut self,
         bus: &mut impl H8sxBus,
@@ -557,7 +641,7 @@ impl H8sxCpu {
         self.write16_cpu(bus, addr, val);
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bus_read32(
         &self,
         bus: &mut impl H8sxBus,
@@ -569,7 +653,7 @@ impl H8sxCpu {
         v
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bus_write32(
         &mut self,
         bus: &mut impl H8sxBus,
@@ -619,7 +703,7 @@ impl H8sxCpu {
     }
 
     /// Raw unobserved 8-bit bus write routed through [`H8sxBus::write8_with_cpu`].
-    #[inline]
+    #[inline(always)]
     pub fn write8_cpu<B: H8sxBus + ?Sized>(&mut self, bus: &mut B, addr: u32, val: u8) {
         let addr = addr & ADDR_MASK;
         if let Some((base, ram, watch_lo, watch_hi)) = bus.fast_ram() {
@@ -631,11 +715,11 @@ impl H8sxCpu {
                 }
             }
         }
-        bus.write8_with_cpu(self, addr, val);
+        slow_write8_cpu(self, bus, addr, val);
     }
 
     /// Raw unobserved big-endian 16-bit bus write routed through [`H8sxBus::write16_with_cpu`].
-    #[inline]
+    #[inline(always)]
     pub fn write16_cpu<B: H8sxBus + ?Sized>(&mut self, bus: &mut B, addr: u32, val: u16) {
         let addr = addr & ADDR_MASK;
         if let Some((base, ram, watch_lo, watch_hi)) = bus.fast_ram() {
@@ -649,7 +733,7 @@ impl H8sxCpu {
                 }
             }
         }
-        bus.write16_with_cpu(self, addr, val);
+        slow_write16_cpu(self, bus, addr, val);
     }
 
     /// Raw unobserved big-endian 32-bit bus write routed through [`H8sxBus::write16_with_cpu`].
@@ -669,8 +753,7 @@ impl H8sxCpu {
                 }
             }
         }
-        self.write16_cpu(bus, addr, (val >> 16) as u16);
-        self.write16_cpu(bus, addr.wrapping_add(2), (val & 0xffff) as u16);
+        slow_write32_cpu(self, bus, addr, val);
     }
 
     #[inline]
@@ -697,7 +780,13 @@ impl H8sxCpu {
         v
     }
 
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn fetch16_slow(bus: &mut impl H8sxBus, pc: u32) -> u16 {
+        read16(bus, pc)
+    }
+
+    #[inline(always)]
     pub(crate) fn fetch16(&mut self, bus: &mut impl H8sxBus) -> u16 {
         let pc = self.pc;
         let w = if let Some(flash) = bus.fast_flash() {
@@ -705,10 +794,10 @@ impl H8sxCpu {
             if flash.len() >= 2 && idx <= flash.len() - 2 {
                 u16::from_be_bytes([flash[idx], flash[idx + 1]])
             } else {
-                read16(bus, pc)
+                Self::fetch16_slow(bus, pc)
             }
         } else {
-            read16(bus, pc)
+            Self::fetch16_slow(bus, pc)
         };
         self.pc = pc.wrapping_add(2) & ADDR_MASK;
         w
@@ -724,13 +813,13 @@ impl H8sxCpu {
 
 // --- Raw bus access helpers (24-bit masked, big-endian, fast-path aware) ---
 
-#[inline]
+#[inline(always)]
 const fn fast_ram_unwatched(watch_lo: u32, watch_hi: u32, addr: u32, width: u32) -> bool {
     watch_lo >= watch_hi || addr + width <= watch_lo || addr >= watch_hi
 }
 
 /// Raw unobserved 8-bit bus read (24-bit masked, fast-path aware).
-#[inline]
+#[inline(always)]
 pub fn read8<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u8 {
     let addr = addr & ADDR_MASK;
     if let Some(flash) = bus.fast_flash() {
@@ -747,7 +836,7 @@ pub fn read8<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u8 {
             }
         }
     }
-    bus.read8(addr)
+    slow_read8(bus, addr)
 }
 
 /// Raw unobserved 8-bit bus write (24-bit masked, fast-path aware).
@@ -767,7 +856,7 @@ pub fn write8<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32, val: u8) {
 }
 
 /// Raw unobserved big-endian 16-bit bus read (24-bit masked, fast-path aware).
-#[inline]
+#[inline(always)]
 pub fn read16<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u16 {
     let addr = addr & ADDR_MASK;
     if let Some(flash) = bus.fast_flash() {
@@ -784,7 +873,7 @@ pub fn read16<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u16 {
             }
         }
     }
-    bus.read16(addr)
+    slow_read16(bus, addr)
 }
 
 /// Raw unobserved big-endian 16-bit bus write (24-bit masked, fast-path aware).
@@ -828,9 +917,7 @@ pub fn read32<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u32 {
             }
         }
     }
-    let hi = u32::from(read16(bus, addr));
-    let lo = u32::from(read16(bus, addr.wrapping_add(2)));
-    (hi << 16) | lo
+    slow_read32(bus, addr)
 }
 
 /// Raw unobserved big-endian 32-bit bus write (24-bit masked, fast-path aware).
@@ -904,4 +991,38 @@ impl ObsHook for NoObs {
         _boundary_only: bool,
     ) {
     }
+}
+
+#[cold]
+#[inline(never)]
+fn slow_read8<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u8 {
+    bus.read8(addr)
+}
+#[cold]
+#[inline(never)]
+fn slow_read16<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u16 {
+    bus.read16(addr)
+}
+#[cold]
+#[inline(never)]
+fn slow_read32<B: H8sxBus + ?Sized>(bus: &mut B, addr: u32) -> u32 {
+    let hi = u32::from(read16(bus, addr));
+    let lo = u32::from(read16(bus, addr.wrapping_add(2)));
+    (hi << 16) | lo
+}
+#[cold]
+#[inline(never)]
+fn slow_write8_cpu<B: H8sxBus + ?Sized>(cpu: &mut H8sxCpu, bus: &mut B, addr: u32, val: u8) {
+    bus.write8_with_cpu(cpu, addr, val);
+}
+#[cold]
+#[inline(never)]
+fn slow_write16_cpu<B: H8sxBus + ?Sized>(cpu: &mut H8sxCpu, bus: &mut B, addr: u32, val: u16) {
+    bus.write16_with_cpu(cpu, addr, val);
+}
+#[cold]
+#[inline(never)]
+fn slow_write32_cpu<B: H8sxBus + ?Sized>(cpu: &mut H8sxCpu, bus: &mut B, addr: u32, val: u32) {
+    cpu.write16_cpu(bus, addr, (val >> 16) as u16);
+    cpu.write16_cpu(bus, addr.wrapping_add(2), (val & 0xffff) as u16);
 }

@@ -2,7 +2,7 @@
 //! accessors, 16-bit compact and 32-bit standard instruction executors,
 //! deferred DP hazard evaluation, and pre-decoded fast-op dispatch.
 
-#![allow(clippy::float_cmp, clippy::verbose_bit_mask)]
+#![allow(clippy::float_cmp, clippy::inline_always, clippy::verbose_bit_mask)]
 
 use crate::c674x::C674xBus;
 use crate::c674x::decode::{
@@ -102,7 +102,7 @@ pub(crate) fn schedule_or_ctrl(cpu: &mut C674xCpu, delta: u32, ctrl_reg: C674xCt
 }
 
 /// Fast path to queue a full 32-bit GPR write (`slot < 64`) at `cycle + delta`.
-#[inline]
+#[inline(always)]
 pub(crate) fn schedule_gpr_write(cpu: &mut C674xCpu, delta: u32, slot: u8, val: u32) {
     let ring_idx = (cpu.cycle.wrapping_add(u64::from(delta)) & WB_RING_MASK) as usize;
     let s = &mut cpu.wb[ring_idx];
@@ -121,34 +121,40 @@ pub(crate) fn schedule_gpr_write(cpu: &mut C674xCpu, delta: u32, slot: u8, val: 
     cpu.total_pending_wb += 1;
 }
 
+#[cold]
+#[inline(never)]
+fn commit_wb_slow_slot(cpu: &mut C674xCpu, ring_idx: usize, bit: u16, n: usize) {
+    for i in 0..n {
+        let r = cpu.wb[ring_idx].reg[i];
+        let v = cpu.wb[ring_idx].val[i];
+        let m = cpu.wb[ring_idx].mask[i];
+        if r < 64 && m == 0xffff_ffff {
+            cpu.gpr[usize::from(r & 63)] = v;
+        } else {
+            cpu.write_reg32(r, v, m);
+        }
+    }
+    cpu.wb[ring_idx].has_slow = 0;
+    cpu.wb_slow_mask &= !bit;
+}
+
 /// Commits all writebacks scheduled for `cpu.cycle`.
-#[inline]
+#[inline(always)]
 pub(crate) fn commit_wb_fast(cpu: &mut C674xCpu) {
     let ring_idx = (cpu.cycle & WB_RING_MASK) as usize;
     let bit = 1u16 << ring_idx;
     if (cpu.wb_mask & bit) == 0 {
         return;
     }
-    let n = usize::from(cpu.wb[ring_idx].count);
+    let n = usize::from(cpu.wb[ring_idx].count).min(WB_SLOT_CAP);
     if cpu.wb[ring_idx].has_slow == 0 {
         for i in 0..n {
-            let r = usize::from(cpu.wb[ring_idx].reg[i]);
+            let r = usize::from(cpu.wb[ring_idx].reg[i] & 63);
             let v = cpu.wb[ring_idx].val[i];
             cpu.gpr[r] = v;
         }
     } else {
-        for i in 0..n {
-            let r = cpu.wb[ring_idx].reg[i];
-            let v = cpu.wb[ring_idx].val[i];
-            let m = cpu.wb[ring_idx].mask[i];
-            if r < 64 && m == 0xffff_ffff {
-                cpu.gpr[usize::from(r)] = v;
-            } else {
-                cpu.write_reg32(r, v, m);
-            }
-        }
-        cpu.wb[ring_idx].has_slow = 0;
-        cpu.wb_slow_mask &= !bit;
+        commit_wb_slow_slot(cpu, ring_idx, bit, n);
     }
     cpu.wb[ring_idx].count = 0;
     cpu.wb_mask &= !bit;
@@ -3844,15 +3850,15 @@ pub(crate) fn run_deferred_evals<B: C674xBus + ?Sized>(cpu: &mut C674xCpu, bus: 
 
 // ---- Pre-Decoded Fast Operation Executor ----
 
-#[inline]
+#[inline(always)]
 fn calc_ldst_addr(
     cpu: &C674xCpu,
     op: &C674xOp,
-    e1_reg: &mut [u8],
-    e1_val: &mut [u32],
+    e1_reg: &mut [u8; 32],
+    e1_val: &mut [u32; 32],
     e1_n: &mut usize,
 ) -> u32 {
-    let base = cpu.gpr[usize::from(op.src2)];
+    let base = cpu.gpr[usize::from(op.src2 & 63)];
     let mode = op.aux & 3;
     let eff = if (op.aux & 4) != 0 && cpu.ctrl[C674xCtrlReg::Amr.idx()] != 0 {
         wrap_address(
@@ -3876,17 +3882,30 @@ fn calc_ldst_addr(
 
 /// Commits buffered single-cycle E1 register writes, bypassing the ring when
 /// the next cycle's writeback slot is empty.
-#[inline]
-pub(crate) fn commit_e1_writes(cpu: &mut C674xCpu, e1_reg: &[u8], e1_val: &[u32], e1_n: usize) {
+#[cold]
+#[inline(never)]
+fn commit_e1_writes_slow(cpu: &mut C674xCpu, e1_reg: &[u8; 32], e1_val: &[u32; 32], e1_n: usize) {
+    let n = e1_n.min(32);
+    for k in 0..n {
+        schedule_gpr_write(cpu, 1, e1_reg[k], e1_val[k]);
+    }
+}
+
+#[inline(always)]
+pub(crate) fn commit_e1_writes(
+    cpu: &mut C674xCpu,
+    e1_reg: &[u8; 32],
+    e1_val: &[u32; 32],
+    e1_n: usize,
+) {
     let next_slot = (cpu.cycle.wrapping_add(1) & WB_RING_MASK) as usize;
     if (cpu.wb_mask & (1u16 << next_slot)) == 0 {
-        for k in 0..e1_n {
-            cpu.gpr[usize::from(e1_reg[k])] = e1_val[k];
+        let n = e1_n.min(32);
+        for k in 0..n {
+            cpu.gpr[usize::from(e1_reg[k] & 63)] = e1_val[k];
         }
     } else {
-        for k in 0..e1_n {
-            schedule_gpr_write(cpu, 1, e1_reg[k], e1_val[k]);
-        }
+        commit_e1_writes_slow(cpu, e1_reg, e1_val, e1_n);
     }
 }
 
@@ -3904,22 +3923,23 @@ fn fetch_cold_insn(cpu: &C674xCpu, source: ColdPoolSource, idx: u32) -> C674xIns
 }
 
 /// Executes one pre-decoded dense operation; returns `false` on fault.
-#[inline]
+#[inline(always)]
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 fn exec_single_op<B: C674xBus + ?Sized>(
     cpu: &mut C674xCpu,
     bus: &mut B,
-    op: C674xOp,
+    op: &C674xOp,
     cold_source: ColdPoolSource,
-    e1_reg: &mut [u8],
-    e1_val: &mut [u32],
+    e1_reg: &mut [u8; 32],
+    e1_val: &mut [u32; 32],
     e1_n: &mut usize,
 ) -> bool {
     macro_rules! push_e1 {
         ($reg:expr, $val:expr) => {{
-            e1_reg[*e1_n] = $reg;
-            e1_val[*e1_n] = $val;
-            *e1_n += 1;
+            let slot = *e1_n & 31;
+            e1_reg[slot] = $reg;
+            e1_val[slot] = $val;
+            *e1_n = slot + 1;
         }};
     }
 
@@ -3951,83 +3971,92 @@ fn exec_single_op<B: C674xBus + ?Sized>(
                 return false;
             }
         }
-        x if x == C674xOpKind::Mv as u8 => push_e1!(op.dst, cpu.gpr[usize::from(op.src2)]),
+        x if x == C674xOpKind::Mv as u8 => push_e1!(op.dst, cpu.gpr[usize::from(op.src2 & 63)]),
         x if x == C674xOpKind::Mvk as u8 => push_e1!(op.dst, op.imm),
         x if x == C674xOpKind::Mvkh as u8 => {
-            push_e1!(op.dst, (cpu.gpr[usize::from(op.dst)] & 0xffff) | op.imm);
+            push_e1!(
+                op.dst,
+                (cpu.gpr[usize::from(op.dst & 63)] & 0xffff) | op.imm
+            );
         }
         x if x == C674xOpKind::AddRr as u8 => {
             push_e1!(
                 op.dst,
-                cpu.gpr[usize::from(op.src1)].wrapping_add(cpu.gpr[usize::from(op.src2)])
+                cpu.gpr[usize::from(op.src1 & 63)].wrapping_add(cpu.gpr[usize::from(op.src2 & 63)])
             );
         }
         x if x == C674xOpKind::AddRi as u8 => {
-            push_e1!(op.dst, cpu.gpr[usize::from(op.src2)].wrapping_add(op.imm));
+            push_e1!(
+                op.dst,
+                cpu.gpr[usize::from(op.src2 & 63)].wrapping_add(op.imm)
+            );
         }
         x if x == C674xOpKind::SubRr as u8 => {
             push_e1!(
                 op.dst,
-                cpu.gpr[usize::from(op.src1)].wrapping_sub(cpu.gpr[usize::from(op.src2)])
+                cpu.gpr[usize::from(op.src1 & 63)].wrapping_sub(cpu.gpr[usize::from(op.src2 & 63)])
             );
         }
         x if x == C674xOpKind::SubIr as u8 => {
-            push_e1!(op.dst, op.imm.wrapping_sub(cpu.gpr[usize::from(op.src2)]));
+            push_e1!(
+                op.dst,
+                op.imm.wrapping_sub(cpu.gpr[usize::from(op.src2 & 63)])
+            );
         }
         x if x == C674xOpKind::AndRr as u8 => {
             push_e1!(
                 op.dst,
-                cpu.gpr[usize::from(op.src1)] & cpu.gpr[usize::from(op.src2)]
+                cpu.gpr[usize::from(op.src1 & 63)] & cpu.gpr[usize::from(op.src2 & 63)]
             );
         }
         x if x == C674xOpKind::AndRi as u8 => {
-            push_e1!(op.dst, cpu.gpr[usize::from(op.src2)] & op.imm);
+            push_e1!(op.dst, cpu.gpr[usize::from(op.src2 & 63)] & op.imm);
         }
         x if x == C674xOpKind::AndnRr as u8 => {
             push_e1!(
                 op.dst,
-                cpu.gpr[usize::from(op.src1)] & !cpu.gpr[usize::from(op.src2)]
+                cpu.gpr[usize::from(op.src1 & 63)] & !cpu.gpr[usize::from(op.src2 & 63)]
             );
         }
         x if x == C674xOpKind::OrRr as u8 => {
             push_e1!(
                 op.dst,
-                cpu.gpr[usize::from(op.src1)] | cpu.gpr[usize::from(op.src2)]
+                cpu.gpr[usize::from(op.src1 & 63)] | cpu.gpr[usize::from(op.src2 & 63)]
             );
         }
         x if x == C674xOpKind::OrRi as u8 => {
-            push_e1!(op.dst, cpu.gpr[usize::from(op.src2)] | op.imm);
+            push_e1!(op.dst, cpu.gpr[usize::from(op.src2 & 63)] | op.imm);
         }
         x if x == C674xOpKind::XorRr as u8 => {
             push_e1!(
                 op.dst,
-                cpu.gpr[usize::from(op.src1)] ^ cpu.gpr[usize::from(op.src2)]
+                cpu.gpr[usize::from(op.src1 & 63)] ^ cpu.gpr[usize::from(op.src2 & 63)]
             );
         }
         x if x == C674xOpKind::XorRi as u8 => {
-            push_e1!(op.dst, cpu.gpr[usize::from(op.src2)] ^ op.imm);
+            push_e1!(op.dst, cpu.gpr[usize::from(op.src2 & 63)] ^ op.imm);
         }
         x if x == C674xOpKind::ShlRi as u8 => {
-            push_e1!(op.dst, cpu.gpr[usize::from(op.src2)] << op.imm);
+            push_e1!(op.dst, cpu.gpr[usize::from(op.src2 & 63)] << op.imm);
         }
         x if x == C674xOpKind::ShlRr as u8 => {
-            let c = cpu.gpr[usize::from(op.src1)] & 63;
+            let c = cpu.gpr[usize::from(op.src1 & 63)] & 63;
             let r = if c >= 32 {
                 0
             } else {
-                cpu.gpr[usize::from(op.src2)] << c
+                cpu.gpr[usize::from(op.src2 & 63)] << c
             };
             push_e1!(op.dst, r);
         }
         x if x == C674xOpKind::ShrRi as u8 => {
             push_e1!(
                 op.dst,
-                ((cpu.gpr[usize::from(op.src2)] as i32) >> op.imm) as u32
+                ((cpu.gpr[usize::from(op.src2 & 63)] as i32) >> op.imm) as u32
             );
         }
         x if x == C674xOpKind::ShrRr as u8 => {
-            let c = cpu.gpr[usize::from(op.src1)] & 63;
-            let v = cpu.gpr[usize::from(op.src2)];
+            let c = cpu.gpr[usize::from(op.src1 & 63)] & 63;
+            let v = cpu.gpr[usize::from(op.src2 & 63)];
             let r = if c >= 32 {
                 if (v as i32) < 0 { 0xffff_ffff } else { 0 }
             } else {
@@ -4036,28 +4065,31 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             push_e1!(op.dst, r);
         }
         x if x == C674xOpKind::ShruRi as u8 => {
-            push_e1!(op.dst, cpu.gpr[usize::from(op.src2)] >> op.imm);
+            push_e1!(op.dst, cpu.gpr[usize::from(op.src2 & 63)] >> op.imm);
         }
         x if x == C674xOpKind::ShruRr as u8 => {
-            let c = cpu.gpr[usize::from(op.src1)] & 63;
+            let c = cpu.gpr[usize::from(op.src1 & 63)] & 63;
             let r = if c >= 32 {
                 0
             } else {
-                cpu.gpr[usize::from(op.src2)] >> c
+                cpu.gpr[usize::from(op.src2 & 63)] >> c
             };
             push_e1!(op.dst, r);
         }
         x if x == C674xOpKind::ExtI as u8 => {
             push_e1!(
                 op.dst,
-                (((cpu.gpr[usize::from(op.src2)] << op.src1) as i32) >> op.aux) as u32
+                (((cpu.gpr[usize::from(op.src2 & 63)] << op.src1) as i32) >> op.aux) as u32
             );
         }
         x if x == C674xOpKind::ExtuI as u8 => {
-            push_e1!(op.dst, (cpu.gpr[usize::from(op.src2)] << op.src1) >> op.aux);
+            push_e1!(
+                op.dst,
+                (cpu.gpr[usize::from(op.src2 & 63)] << op.src1) >> op.aux
+            );
         }
         x if x == C674xOpKind::SetI as u8 => {
-            let v = cpu.gpr[usize::from(op.src2)];
+            let v = cpu.gpr[usize::from(op.src2 & 63)];
             let a = u32::from(op.src1);
             let b = u32::from(op.aux);
             let r = if b < a {
@@ -4068,7 +4100,7 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             push_e1!(op.dst, r);
         }
         x if x == C674xOpKind::ClrI as u8 => {
-            let v = cpu.gpr[usize::from(op.src2)];
+            let v = cpu.gpr[usize::from(op.src2 & 63)];
             let a = u32::from(op.src1);
             let b = u32::from(op.aux);
             let r = if b < a {
@@ -4081,61 +4113,72 @@ fn exec_single_op<B: C674xBus + ?Sized>(
         x if x == C674xOpKind::CmpeqRr as u8 => {
             push_e1!(
                 op.dst,
-                u32::from(cpu.gpr[usize::from(op.src1)] == cpu.gpr[usize::from(op.src2)])
+                u32::from(cpu.gpr[usize::from(op.src1 & 63)] == cpu.gpr[usize::from(op.src2 & 63)])
             );
         }
         x if x == C674xOpKind::CmpeqRi as u8 => {
-            push_e1!(op.dst, u32::from(op.imm == cpu.gpr[usize::from(op.src2)]));
+            push_e1!(
+                op.dst,
+                u32::from(op.imm == cpu.gpr[usize::from(op.src2 & 63)])
+            );
         }
         x if x == C674xOpKind::CmpltRr as u8 => {
             push_e1!(
                 op.dst,
                 u32::from(
-                    (cpu.gpr[usize::from(op.src1)] as i32) < (cpu.gpr[usize::from(op.src2)] as i32)
+                    (cpu.gpr[usize::from(op.src1 & 63)] as i32)
+                        < (cpu.gpr[usize::from(op.src2 & 63)] as i32)
                 )
             );
         }
         x if x == C674xOpKind::CmpltRi as u8 => {
             push_e1!(
                 op.dst,
-                u32::from((op.imm as i32) < (cpu.gpr[usize::from(op.src2)] as i32))
+                u32::from((op.imm as i32) < (cpu.gpr[usize::from(op.src2 & 63)] as i32))
             );
         }
         x if x == C674xOpKind::CmpgtRr as u8 => {
             push_e1!(
                 op.dst,
                 u32::from(
-                    (cpu.gpr[usize::from(op.src1)] as i32) > (cpu.gpr[usize::from(op.src2)] as i32)
+                    (cpu.gpr[usize::from(op.src1 & 63)] as i32)
+                        > (cpu.gpr[usize::from(op.src2 & 63)] as i32)
                 )
             );
         }
         x if x == C674xOpKind::CmpgtRi as u8 => {
             push_e1!(
                 op.dst,
-                u32::from((op.imm as i32) > (cpu.gpr[usize::from(op.src2)] as i32))
+                u32::from((op.imm as i32) > (cpu.gpr[usize::from(op.src2 & 63)] as i32))
             );
         }
         x if x == C674xOpKind::CmpltuRr as u8 => {
             push_e1!(
                 op.dst,
-                u32::from(cpu.gpr[usize::from(op.src1)] < cpu.gpr[usize::from(op.src2)])
+                u32::from(cpu.gpr[usize::from(op.src1 & 63)] < cpu.gpr[usize::from(op.src2 & 63)])
             );
         }
         x if x == C674xOpKind::CmpltuRi as u8 => {
-            push_e1!(op.dst, u32::from(op.imm < cpu.gpr[usize::from(op.src2)]));
+            push_e1!(
+                op.dst,
+                u32::from(op.imm < cpu.gpr[usize::from(op.src2 & 63)])
+            );
         }
         x if x == C674xOpKind::CmpgtuRr as u8 => {
             push_e1!(
                 op.dst,
-                u32::from(cpu.gpr[usize::from(op.src1)] > cpu.gpr[usize::from(op.src2)])
+                u32::from(cpu.gpr[usize::from(op.src1 & 63)] > cpu.gpr[usize::from(op.src2 & 63)])
             );
         }
         x if x == C674xOpKind::CmpgtuRi as u8 => {
-            push_e1!(op.dst, u32::from(op.imm > cpu.gpr[usize::from(op.src2)]));
+            push_e1!(
+                op.dst,
+                u32::from(op.imm > cpu.gpr[usize::from(op.src2 & 63)])
+            );
         }
         x if x == C674xOpKind::Add2 as u8 => {
-            let a = cpu.gpr[usize::from(op.src1)];
-            let b = cpu.gpr[usize::from(op.src2)];
+            let a = cpu.gpr[usize::from(op.src1 & 63)];
+            let b = cpu.gpr[usize::from(op.src2 & 63)];
             push_e1!(
                 op.dst,
                 (((a & 0xffff).wrapping_add(b & 0xffff)) & 0xffff)
@@ -4143,8 +4186,8 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             );
         }
         x if x == C674xOpKind::Sub2 as u8 => {
-            let a = cpu.gpr[usize::from(op.src1)];
-            let b = cpu.gpr[usize::from(op.src2)];
+            let a = cpu.gpr[usize::from(op.src1 & 63)];
+            let b = cpu.gpr[usize::from(op.src2 & 63)];
             push_e1!(
                 op.dst,
                 (((a & 0xffff).wrapping_sub(b & 0xffff)) & 0xffff)
@@ -4152,7 +4195,7 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             );
         }
         x if x == C674xOpKind::LmbdI as u8 => {
-            let v = cpu.gpr[usize::from(op.src2)];
+            let v = cpu.gpr[usize::from(op.src2 & 63)];
             push_e1!(
                 op.dst,
                 if op.imm != 0 {
@@ -4163,10 +4206,10 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             );
         }
         x if x == C674xOpKind::LmbdR as u8 => {
-            let v = cpu.gpr[usize::from(op.src2)];
+            let v = cpu.gpr[usize::from(op.src2 & 63)];
             push_e1!(
                 op.dst,
-                if (cpu.gpr[usize::from(op.src1)] & 1) != 0 {
+                if (cpu.gpr[usize::from(op.src1 & 63)] & 1) != 0 {
                     v.leading_zeros()
                 } else {
                     (!v).leading_zeros()
@@ -4174,64 +4217,64 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             );
         }
         x if x == C674xOpKind::LdwImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let v = l2_read32_fast(cpu, bus, a);
             schedule_gpr_write(cpu, 5, op.dst, v);
         }
         x if x == C674xOpKind::LdhImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let v = sext32(l2_read16_fast(cpu, bus, a), 16) as u32;
             schedule_gpr_write(cpu, 5, op.dst, v);
         }
         x if x == C674xOpKind::LdhuImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let v = l2_read16_fast(cpu, bus, a);
             schedule_gpr_write(cpu, 5, op.dst, v);
         }
         x if x == C674xOpKind::LdbImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let v = sext32(l2_read8_fast(cpu, bus, a), 8) as u32;
             schedule_gpr_write(cpu, 5, op.dst, v);
         }
         x if x == C674xOpKind::LdbuImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let v = l2_read8_fast(cpu, bus, a);
             schedule_gpr_write(cpu, 5, op.dst, v);
         }
         x if x == C674xOpKind::LddwImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let dv = l2_read64_fast(cpu, bus, a);
             schedule_gpr_write(cpu, 5, op.dst, dv as u32);
             schedule_gpr_write(cpu, 5, op.dst + 1, (dv >> 32) as u32);
         }
         x if x == C674xOpKind::StwImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
-            let v = cpu.gpr[usize::from(op.dst)];
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
+            let v = cpu.gpr[usize::from(op.dst & 63)];
             l2_write32_fast(cpu, bus, a, v);
             if cpu.status != C674xStatus::Ok as u8 {
                 return false;
             }
         }
         x if x == C674xOpKind::SthImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
-            let v = cpu.gpr[usize::from(op.dst)];
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
+            let v = cpu.gpr[usize::from(op.dst & 63)];
             l2_write16_fast(cpu, bus, a, v);
             if cpu.status != C674xStatus::Ok as u8 {
                 return false;
             }
         }
         x if x == C674xOpKind::StbImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
-            let v = cpu.gpr[usize::from(op.dst)];
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
+            let v = cpu.gpr[usize::from(op.dst & 63)];
             l2_write8_fast(cpu, bus, a, v);
             if cpu.status != C674xStatus::Ok as u8 {
                 return false;
             }
         }
         x if x == C674xOpKind::StdwImm as u8 => {
-            let a = calc_ldst_addr(cpu, &op, e1_reg, e1_val, e1_n);
+            let a = calc_ldst_addr(cpu, op, e1_reg, e1_val, e1_n);
             let val = (u64::from(cpu.gpr[usize::from(op.dst + 1)]) << 32)
-                | u64::from(cpu.gpr[usize::from(op.dst)]);
+                | u64::from(cpu.gpr[usize::from(op.dst & 63)]);
             l2_write64_fast(cpu, bus, a, val);
             if cpu.status != C674xStatus::Ok as u8 {
                 return false;
@@ -4242,39 +4285,41 @@ fn exec_single_op<B: C674xBus + ?Sized>(
                 cpu,
                 4,
                 op.dst,
-                cpu.gpr[usize::from(op.src1)].wrapping_mul(cpu.gpr[usize::from(op.src2)]),
+                cpu.gpr[usize::from(op.src1 & 63)].wrapping_mul(cpu.gpr[usize::from(op.src2 & 63)]),
             );
         }
         x if x == C674xOpKind::Mpy as u8 => {
-            let r = sext32(cpu.gpr[usize::from(op.src1)], 16)
-                .wrapping_mul(sext32(cpu.gpr[usize::from(op.src2)], 16)) as u32;
+            let r = sext32(cpu.gpr[usize::from(op.src1 & 63)], 16)
+                .wrapping_mul(sext32(cpu.gpr[usize::from(op.src2 & 63)], 16))
+                as u32;
             schedule_gpr_write(cpu, 2, op.dst, r);
         }
         x if x == C674xOpKind::Mpyu as u8 => {
-            let r = (cpu.gpr[usize::from(op.src1)] & 0xffff)
-                .wrapping_mul(cpu.gpr[usize::from(op.src2)] & 0xffff);
+            let r = (cpu.gpr[usize::from(op.src1 & 63)] & 0xffff)
+                .wrapping_mul(cpu.gpr[usize::from(op.src2 & 63)] & 0xffff);
             schedule_gpr_write(cpu, 2, op.dst, r);
         }
         x if x == C674xOpKind::Mpyh as u8 => {
-            let r = ((cpu.gpr[usize::from(op.src1)] as i32) >> 16)
-                .wrapping_mul((cpu.gpr[usize::from(op.src2)] as i32) >> 16)
+            let r = ((cpu.gpr[usize::from(op.src1 & 63)] as i32) >> 16)
+                .wrapping_mul((cpu.gpr[usize::from(op.src2 & 63)] as i32) >> 16)
                 as u32;
             schedule_gpr_write(cpu, 2, op.dst, r);
         }
         x if x == C674xOpKind::Mpyhl as u8 => {
-            let r = ((cpu.gpr[usize::from(op.src1)] as i32) >> 16)
-                .wrapping_mul(sext32(cpu.gpr[usize::from(op.src2)], 16)) as u32;
+            let r = ((cpu.gpr[usize::from(op.src1 & 63)] as i32) >> 16)
+                .wrapping_mul(sext32(cpu.gpr[usize::from(op.src2 & 63)], 16))
+                as u32;
             schedule_gpr_write(cpu, 2, op.dst, r);
         }
         x if x == C674xOpKind::Mpylh as u8 => {
-            let r = sext32(cpu.gpr[usize::from(op.src1)], 16)
-                .wrapping_mul((cpu.gpr[usize::from(op.src2)] as i32) >> 16)
+            let r = sext32(cpu.gpr[usize::from(op.src1 & 63)], 16)
+                .wrapping_mul((cpu.gpr[usize::from(op.src2 & 63)] as i32) >> 16)
                 as u32;
             schedule_gpr_write(cpu, 2, op.dst, r);
         }
         x if x == C674xOpKind::Addsp as u8 => {
-            let a = cpu.gpr[usize::from(op.src1)];
-            let b = cpu.gpr[usize::from(op.src2)];
+            let a = cpu.gpr[usize::from(op.src1 & 63)];
+            let b = cpu.gpr[usize::from(op.src2 & 63)];
             let ae = (a >> 23) & 0xff;
             let be = (b >> 23) & 0xff;
             let fast_ok = ((cpu.ctrl[C674xCtrlReg::Fadcr.idx()]
@@ -4308,8 +4353,8 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             schedule_or_ctrl(cpu, 4, C674xCtrlReg::Fadcr, fl << op.aux);
         }
         x if x == C674xOpKind::Subsp as u8 => {
-            let a = cpu.gpr[usize::from(op.src1)];
-            let b = cpu.gpr[usize::from(op.src2)];
+            let a = cpu.gpr[usize::from(op.src1 & 63)];
+            let b = cpu.gpr[usize::from(op.src2 & 63)];
             let ae = (a >> 23) & 0xff;
             let be = (b >> 23) & 0xff;
             let fast_ok = ((cpu.ctrl[C674xCtrlReg::Fadcr.idx()]
@@ -4343,8 +4388,8 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             schedule_or_ctrl(cpu, 4, C674xCtrlReg::Fadcr, fl << op.aux);
         }
         x if x == C674xOpKind::Mpysp as u8 => {
-            let a = cpu.gpr[usize::from(op.src1)];
-            let b = cpu.gpr[usize::from(op.src2)];
+            let a = cpu.gpr[usize::from(op.src1 & 63)];
+            let b = cpu.gpr[usize::from(op.src2 & 63)];
             let ae = (a >> 23) & 0xff;
             let be = (b >> 23) & 0xff;
             let fast_ok = ((cpu.ctrl[C674xCtrlReg::Fadcr.idx()]
@@ -4374,8 +4419,8 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             schedule_or_ctrl(cpu, 4, C674xCtrlReg::Fmcr, fl << op.aux);
         }
         x if x == C674xOpKind::Mpysp2dp as u8 => {
-            let a = cpu.gpr[usize::from(op.src1)];
-            let b = cpu.gpr[usize::from(op.src2)];
+            let a = cpu.gpr[usize::from(op.src1 & 63)];
+            let b = cpu.gpr[usize::from(op.src2 & 63)];
             let ae = (a >> 23) & 0xff;
             let be = (b >> 23) & 0xff;
             if (ae != 0 || (a & 0x7f_ffff) == 0)
@@ -4395,7 +4440,7 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             }
         }
         x if x == C674xOpKind::Spdp as u8 => {
-            let v2 = cpu.gpr[usize::from(op.src2)];
+            let v2 = cpu.gpr[usize::from(op.src2 & 63)];
             let exp = (v2 >> 23) & 0xff;
             let frac = v2 & 0x7f_ffff;
             if (exp != 0 || frac == 0) && exp != 255 {
@@ -4426,7 +4471,7 @@ fn exec_single_op<B: C674xBus + ?Sized>(
         }
         x if x == C674xOpKind::Dpsp as u8 => {
             let raw = (u64::from(cpu.gpr[usize::from(op.src2 + 1)]) << 32)
-                | u64::from(cpu.gpr[usize::from(op.src2)]);
+                | u64::from(cpu.gpr[usize::from(op.src2 & 63)]);
             let exp = ((raw >> 52) & 0x7ff) as u32;
             let frac = raw & 0x000f_ffff_ffff_ffff;
             let fast_ok = ((cpu.ctrl[C674xCtrlReg::Fadcr.idx()]
@@ -4472,7 +4517,7 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             schedule_or_ctrl(cpu, 4, C674xCtrlReg::Fadcr, fl << op.aux);
         }
         x if x == C674xOpKind::Intsp as u8 => {
-            let v2 = cpu.gpr[usize::from(op.src2)];
+            let v2 = cpu.gpr[usize::from(op.src2 & 63)];
             if ((cpu.ctrl[C674xCtrlReg::Fadcr.idx()] | cpu.ctrl[C674xCtrlReg::Fmcr.idx()])
                 & 0x0600_0600)
                 == 0
@@ -4492,13 +4537,13 @@ fn exec_single_op<B: C674xBus + ?Sized>(
             }
         }
         x if x == C674xOpKind::Intdp as u8 => {
-            let r = f64::from(cpu.gpr[usize::from(op.src2)] as i32).to_bits();
+            let r = f64::from(cpu.gpr[usize::from(op.src2 & 63)] as i32).to_bits();
             schedule_gpr_write(cpu, 4, op.dst, r as u32);
             schedule_gpr_write(cpu, 5, op.dst + 1, (r >> 32) as u32);
         }
         x if x == C674xOpKind::BImm as u8 => schedule_branch(cpu, op.imm),
         x if x == C674xOpKind::BReg as u8 => {
-            schedule_branch(cpu, cpu.gpr[usize::from(op.src2)]);
+            schedule_branch(cpu, cpu.gpr[usize::from(op.src2 & 63)]);
         }
         x if x == C674xOpKind::Callp as u8 => {
             push_e1!(op.dst, op.addr);
@@ -4509,35 +4554,48 @@ fn exec_single_op<B: C674xBus + ?Sized>(
     true
 }
 
+#[inline(never)]
+fn exec_single_op_outline<B: C674xBus + ?Sized>(
+    cpu: &mut C674xCpu,
+    bus: &mut B,
+    op: &C674xOp,
+    cold_source: ColdPoolSource,
+    e1_reg: &mut [u8; 32],
+    e1_val: &mut [u32; 32],
+    e1_n: &mut usize,
+) -> bool {
+    exec_single_op(cpu, bus, op, cold_source, e1_reg, e1_val, e1_n)
+}
+
 /// Executes a slice of pre-decoded operations (e.g., from `step_loop_cycle_slow`).
 pub(crate) fn exec_op_list<B: C674xBus + ?Sized>(
     cpu: &mut C674xCpu,
     bus: &mut B,
     ops: &[C674xOp],
     cold_source: ColdPoolSource,
-    e1_reg: &mut [u8],
-    e1_val: &mut [u32],
+    e1_reg: &mut [u8; 32],
+    e1_val: &mut [u32; 32],
     e1_n: &mut usize,
 ) {
     let mut idx = 0usize;
     while idx < ops.len() {
-        let op = ops[idx];
+        let op = &ops[idx];
         if op.op == C674xOpKind::End as u8 {
             break;
         }
         if op.op == C674xOpKind::SkipIfFalse as u8 {
-            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg)] != 0) ^ op.pred_inv;
+            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg & 63)] != 0) ^ op.pred_inv;
             idx += if cond == 0 { 2 } else { 1 };
             continue;
         }
         if op.pred_reg != 0xff {
-            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg)] != 0) ^ op.pred_inv;
+            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg & 63)] != 0) ^ op.pred_inv;
             if cond == 0 {
                 idx += 1;
                 continue;
             }
         }
-        if !exec_single_op(cpu, bus, op, cold_source, e1_reg, e1_val, e1_n) {
+        if !exec_single_op_outline(cpu, bus, op, cold_source, e1_reg, e1_val, e1_n) {
             return;
         }
         idx += 1;
@@ -4545,14 +4603,14 @@ pub(crate) fn exec_op_list<B: C674xBus + ?Sized>(
 }
 
 /// Executes pre-decoded ops directly out of `cpu.cache.ops[op_start .. op_start + count]`.
-#[inline]
+#[inline(always)]
 pub(crate) fn exec_cached_op_range<B: C674xBus + ?Sized>(
     cpu: &mut C674xCpu,
     bus: &mut B,
     op_start: usize,
     count: usize,
-    e1_reg: &mut [u8],
-    e1_val: &mut [u32],
+    e1_reg: &mut [u8; 32],
+    e1_val: &mut [u32; 32],
     e1_n: &mut usize,
 ) {
     let mut idx = op_start;
@@ -4563,11 +4621,11 @@ pub(crate) fn exec_cached_op_range<B: C674xBus + ?Sized>(
             break;
         }
         if op.op == C674xOpKind::SkipIfFalse as u8 {
-            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg)] != 0) ^ op.pred_inv;
+            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg & 63)] != 0) ^ op.pred_inv;
             idx += if cond == 0 { 2 } else { 1 };
             continue;
         }
-        if !exec_single_op(cpu, bus, op, ColdPoolSource::Cache, e1_reg, e1_val, e1_n) {
+        if !exec_single_op(cpu, bus, &op, ColdPoolSource::Cache, e1_reg, e1_val, e1_n) {
             return;
         }
         idx += 1;
@@ -4575,14 +4633,13 @@ pub(crate) fn exec_cached_op_range<B: C674xBus + ?Sized>(
 }
 
 /// Executes flattened steady-state `SPLOOP` ops for phase `ph`.
-#[inline]
 pub(crate) fn exec_loop_steady_ops<B: C674xBus + ?Sized>(
     cpu: &mut C674xCpu,
     bus: &mut B,
     ph: usize,
     count: usize,
-    e1_reg: &mut [u8],
-    e1_val: &mut [u32],
+    e1_reg: &mut [u8; 32],
+    e1_val: &mut [u32; 32],
     e1_n: &mut usize,
 ) {
     let mut idx = 0usize;
@@ -4592,11 +4649,11 @@ pub(crate) fn exec_loop_steady_ops<B: C674xBus + ?Sized>(
             break;
         }
         if op.op == C674xOpKind::SkipIfFalse as u8 {
-            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg)] != 0) ^ op.pred_inv;
+            let cond = u8::from(cpu.gpr[usize::from(op.pred_reg & 63)] != 0) ^ op.pred_inv;
             idx += if cond == 0 { 2 } else { 1 };
             continue;
         }
-        if !exec_single_op(cpu, bus, op, ColdPoolSource::LoopTpl, e1_reg, e1_val, e1_n) {
+        if !exec_single_op_outline(cpu, bus, &op, ColdPoolSource::LoopTpl, e1_reg, e1_val, e1_n) {
             return;
         }
         idx += 1;
@@ -4746,8 +4803,8 @@ pub(crate) fn execute_packet_at_pc<B: C674xBus + ?Sized>(
 
     if cpu.cache.is_some() {
         if let Some(cp) = cache_lookup_or_compile(cpu, bus, cpu.pc) {
-            let mut e1_reg = [0u8; 16];
-            let mut e1_val = [0u32; 16];
+            let mut e1_reg = [0u8; 32];
+            let mut e1_val = [0u32; 32];
             let mut e1_n = 0usize;
 
             cpu.packets_executed += 1;
