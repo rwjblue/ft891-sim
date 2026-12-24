@@ -17,7 +17,7 @@ use std::slice;
 use std::sync::{Arc, Mutex};
 
 use ft891_sim_core::board::{Board, FLASH_SIZE, LCD_FB_SIZE, RAM_SIZE};
-use ft891_sim_core::dsp_board::{DSP_L2_SIZE, DspAudioHandler, DspBoard};
+use ft891_sim_core::dsp_board::{C674xAotHook, DSP_L2_SIZE, DspAudioHandler, DspBoard};
 use ft891_sim_core::dsp_mock::{DSP_LOG_SIZE, DspCmdEntry};
 use ft891_sim_core::fram::{FRAM_SIZE, FramObsEvent};
 use ft891_sim_core::h8sx::{
@@ -25,6 +25,7 @@ use ft891_sim_core::h8sx::{
     OBS_WATCH_ORIGIN, OBS_WATCH_READ, OBS_WATCH_VECTOR, OBS_WATCH_WRITE, ObsBoard, ObsEvent,
     ObsRule,
 };
+use ft891_sim_jit::{C674xJit, JitOptions};
 
 pub use types::{
     FT891_SIM_OBS_ABI_VERSION, FT891_SIM_OBS_BOARD_FRAM, FT891_SIM_OBS_BOARD_MAIN,
@@ -200,6 +201,7 @@ pub struct Ft891Sim {
     board: Box<Board>,
     // Lazily allocated / stashed Tri-MCU C6746 DSP board and runtime options.
     dsp_stash: Option<Box<DspBoard>>,
+    dsp_jit: Option<C674xJit>,
     dsp_no_aot: bool,
     dsp_allow_dvs_flash: bool,
     dsp_fail_on_overrun: bool,
@@ -222,6 +224,7 @@ impl Ft891Sim {
         Self {
             board: Board::new_boxed(),
             dsp_stash: None,
+            dsp_jit: None,
             dsp_no_aot: false,
             dsp_allow_dvs_flash: false,
             dsp_fail_on_overrun: false,
@@ -276,12 +279,41 @@ impl Ft891Sim {
         }
     }
 
+    fn detach_dsp_jit(&mut self) {
+        if let Some(jit) = self.dsp_jit.take() {
+            if let Some(dsp) = self.board.dsp.as_deref_mut() {
+                jit.detach_from_cpu(&mut dsp.cpu);
+            }
+        } else if let Some(dsp) = self.board.dsp.as_deref_mut() {
+            dsp.cpu.aot_active = 0;
+            dsp.cpu.aot_code_page_mask = [0; 8];
+        }
+    }
+
+    fn sync_dsp_jit(&mut self) {
+        self.detach_dsp_jit();
+        if self.dsp_no_aot || !ft891_sim_jit::jit_supported() {
+            return;
+        }
+        let entry_pc = self.board.dsp_entry_pc;
+        let Some(dsp) = self.board.dsp.as_deref_mut() else {
+            return;
+        };
+        let opts = JitOptions {
+            entry_pc,
+            verbose: false,
+        };
+        self.dsp_jit = C674xJit::attach_dsp_board(dsp, &opts);
+    }
+
     fn refresh_dsp_config(&mut self) {
         if self.board.dsp.is_none() {
+            self.dsp_jit = None;
             return;
         }
         self.sync_dsp_dvs_nor();
         self.sync_dsp_audio_handler();
+        self.sync_dsp_jit();
     }
 
     fn dsp_overrun_faulted(&self) -> bool {
@@ -439,6 +471,7 @@ pub extern "C" fn ft891_sim_detach_dsp(sim: *mut Ft891Sim) {
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return;
     };
+    sim.detach_dsp_jit();
     if let Some(dsp) = sim.board.detach_dsp() {
         sim.dsp_stash = Some(dsp);
     }
@@ -456,11 +489,15 @@ pub extern "C" fn ft891_sim_set_dsp_options(
     let Some(sim) = (unsafe { sim.as_mut() }) else {
         return;
     };
+    let prev_no_aot = sim.dsp_no_aot;
     sim.dsp_no_aot = enable_aot == 0;
     sim.dsp_allow_dvs_flash = allow_dvs_flash != 0;
     sim.dsp_fail_on_overrun = fail_on_overrun != 0;
     if sim.board.dsp.is_some() {
         sim.sync_dsp_dvs_nor();
+        if prev_no_aot != sim.dsp_no_aot {
+            sim.sync_dsp_jit();
+        }
     }
 }
 
@@ -568,6 +605,12 @@ pub extern "C" fn ft891_sim_reset(sim: *mut Ft891Sim) {
     } else {
         sim.board.reset();
     }
+    if sim.board.dsp.is_some()
+        && !sim.dsp_no_aot
+        && sim.dsp_jit.as_ref().is_none_or(|j| j.stats().dirty)
+    {
+        sim.sync_dsp_jit();
+    }
 }
 
 /// Advance the dual-MCU simulation by `ms` virtual milliseconds.
@@ -600,14 +643,16 @@ pub extern "C" fn ft891_sim_step_ms(sim: *mut Ft891Sim, ms: u32) -> c_int {
             } else {
                 None
             };
+            let dsp_aot = sim.dsp_jit.as_mut().map(|j| j as &mut dyn C674xAotHook);
             if sim
                 .board
-                .step_ms_observed(
+                .step_ms_observed_with_dsp_aot(
                     1,
                     sim.main_obs.as_mut(),
                     sim.panel_obs.as_mut(),
                     Some(&mut cpu_sink),
                     fram_sink,
+                    dsp_aot,
                 )
                 .is_err()
             {
@@ -621,10 +666,13 @@ pub extern "C" fn ft891_sim_step_ms(sim: *mut Ft891Sim, ms: u32) -> c_int {
             return FT891_SIM_STEP_OBS_ERROR;
         }
         FT891_SIM_STEP_OK
-    } else if sim.board.step_ms(ms).is_err() || sim.dsp_overrun_faulted() {
-        FT891_SIM_STEP_FAULT
     } else {
-        FT891_SIM_STEP_OK
+        let dsp_aot = sim.dsp_jit.as_mut().map(|j| j as &mut dyn C674xAotHook);
+        if sim.board.step_ms_with_dsp_aot(ms, dsp_aot).is_err() || sim.dsp_overrun_faulted() {
+            FT891_SIM_STEP_FAULT
+        } else {
+            FT891_SIM_STEP_OK
+        }
     }
 }
 
@@ -1086,8 +1134,10 @@ pub extern "C" fn ft891_sim_get_dsp_rt_status(sim: *const Ft891Sim, out: *mut Ft
         in_reset: u8::from(sim.board.dsp_in_reset),
         cpu_status: d.cpu.status,
         reached_main: u8::from(d.state.reached_main),
-        aot_active: u8::from(d.cpu.aot_active != 0),
-        aot_cache_hit: 0,
+        aot_active: u8::from(
+            d.cpu.aot_active != 0 && sim.dsp_jit.as_ref().is_some_and(|j| !j.stats().dirty),
+        ),
+        aot_cache_hit: u8::from(sim.dsp_jit.as_ref().is_some_and(|j| j.stats().cache_hit)),
         dvs_flash_guard: u8::from(d.state.dvs_flash_guard),
         dvs_guard_trip: d.state.dvs_guard_trip as u8,
         pc: d.cpu.pc,

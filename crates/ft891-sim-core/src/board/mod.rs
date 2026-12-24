@@ -2427,14 +2427,29 @@ impl Board {
     /// Advances the dual-MCU simulation by `ms` virtual milliseconds with native
     /// CPU and FRAM observation active.
     #[cfg(feature = "observer")]
-    #[allow(clippy::too_many_lines)]
     pub fn step_ms_observed<'c, 'f>(
+        &mut self,
+        ms: u32,
+        main_obs: Option<&mut H8sxObserver>,
+        panel_obs: Option<&mut H8sxObserver>,
+        cpu_sink: Option<&mut (dyn ObsSink + 'c)>,
+        fram_sink: Option<&mut (dyn FnMut(FramObsEvent) + 'f)>,
+    ) -> Result<(), BoardFault> {
+        self.step_ms_observed_with_dsp_aot(ms, main_obs, panel_obs, cpu_sink, fram_sink, None)
+    }
+
+    /// Advances the dual-MCU simulation by `ms` virtual milliseconds with native
+    /// CPU and FRAM observation active and an optional Tier-3 C6746 DSP AOT/JIT hook.
+    #[cfg(feature = "observer")]
+    #[allow(clippy::too_many_lines)]
+    pub fn step_ms_observed_with_dsp_aot<'c, 'f, 'a>(
         &mut self,
         ms: u32,
         mut main_obs: Option<&mut H8sxObserver>,
         mut panel_obs: Option<&mut H8sxObserver>,
         mut cpu_sink: Option<&mut (dyn ObsSink + 'c)>,
         mut fram_sink: Option<&mut (dyn FnMut(FramObsEvent) + 'f)>,
+        mut dsp_aot: Option<&mut (dyn C674xAotHook + 'a)>,
     ) -> Result<(), BoardFault> {
         let base_slices = if self.slices_per_ms != 0 {
             self.slices_per_ms
@@ -2521,7 +2536,7 @@ impl Board {
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
                 }
-                self.step_dsp_slice(s, slices, None)?;
+                self.step_dsp_slice(s, slices, dsp_aot.as_deref_mut())?;
 
                 self.pump_wires();
                 self.service_main_scis_observed(

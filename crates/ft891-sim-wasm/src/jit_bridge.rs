@@ -1554,10 +1554,16 @@ pub extern "C" fn wasm_offset(id: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn record_decoded_pkt_rejects_when_cold_pool_full() {
-        // SAFETY: host unit test accesses bridge state on one test thread.
+        let _guard = BRIDGE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: serialized by BRIDGE_TEST_LOCK.
         let bridge = unsafe { bridge_mut() };
         bridge.disc_pkt_count = 0;
         bridge.disc_op_count = 0;
@@ -1583,7 +1589,10 @@ mod tests {
 
     #[test]
     fn record_decoded_pkt_watches_fetch_packet_header_word() {
-        // SAFETY: host unit test accesses bridge state on one test thread.
+        let _guard = BRIDGE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: serialized by BRIDGE_TEST_LOCK.
         let bridge = unsafe { bridge_mut() };
         bridge.disc_pkt_count = 0;
         bridge.disc_op_count = 0;
