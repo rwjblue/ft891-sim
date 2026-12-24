@@ -90,7 +90,7 @@ for _ in 0..50 {
 }
 ```
 
-To inject or capture `96 kHz` `McASP0` PCM audio frames, implement `ft891_sim_core::dsp_board::DspAudioHandler` and attach it with `dsp.set_audio_handler(Box::new(my_handler))`.
+To inject or capture `96 kHz` `McASP0` PCM audio frames, either attach the built-in `#![no_std]` `ft891_sim_core::dsp_audio::DspAudioEngine` (which synthesizes virtual HF 24 kHz 3rd-IF scenes, Hilbert-modulates `48 kHz` host voice clips, and coherently demodulates TX `slot1` IF monitor audio into `48 kHz` `f32` ring buffers) or implement a custom `ft891_sim_core::dsp_board::DspAudioHandler` and attach it with `dsp.set_audio_handler(Some(Box::new(my_handler)))`.
 
 ### Single-step wire-level probing
 
@@ -193,3 +193,4 @@ Key contract points for browser/JS hosts:
 - **Zero host imports:** `WebAssembly.instantiate(bytes, {})` requires no WASI or JS import stubs.
 - **Stable linear memory:** A static `5 MiB` `.bss` bump allocator backs 2 dual-MCU radio slots (`0`, `1`) plus 1 shared `DspBoard`; no `memory.grow()` occurs after instantiation, so typed array views (`Uint8Array`, `Int32Array`, `Float32Array`) stay valid.
 - **WASM JIT hot-patching:** The module exports `__indirect_function_table` (`-C link-arg=--export-table`), `wasm_offset(0..=71)` for `C674xCpu` struct offsets, `wasm_aot_discover*` for block discovery, 18 `rt_*` direct helpers, and `wasm_get_aot_slot()` / `wasm_enable_aot()` for patching dynamically compiled WebAssembly JIT blocks directly into the table. See `tests/wasm_table_spike.mjs` for a minimal working example.
+- **48 kHz DSP WebAudio streaming (`wasm_audio_*`):** Hosts enable live `McASP0` synthesis and capture with `wasm_audio_enable(1)` and select a scene via `wasm_audio_set_scene(scene, noise_pct, qrn_enable, tx_mon_enable)`. Before each `wasm_step_ms`, the runtime syncs active VFO frequency, RX/TX mode, IF shift, CW pitch, TX state, and scope status into `DspAudioEngine`. Hosts drain `48 kHz` mono `f32` speaker/TX-monitor audio from `wasm_audio_tx_buf_ptr()` after calling `wasm_audio_drain_tx(max_samples)`, push `48 kHz` mic or external RX voice audio via `wasm_audio_in_buf_ptr()` + `wasm_audio_push_mic(count)` / `wasm_audio_push_rx_voice(count)` / `wasm_audio_clear_rx_voice()`, and inspect ring occupancy, hardware mute, AF DAC, scope mute, and TX/RX IF Q15 peak/RMS levels via `wasm_audio_get_stat(slot, field_id)`.

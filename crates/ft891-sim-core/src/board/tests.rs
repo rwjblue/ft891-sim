@@ -1278,3 +1278,78 @@ fn main_wire_probe_helpers_p17_wdt_and_tpu0() {
     assert!(!b.main_tpu0_pending);
     assert_eq!(b.main_cpu.pc, 0x0500);
 }
+
+#[test]
+fn dsp_gp0_9_tx_carrier_gate_tracks_ph2_and_board_audio_helpers() {
+    let mut b = new_test_board();
+    let mut rom = vec![0xffu8; 0x0500];
+    put_be32(&mut rom, 0, 0x0000_0400);
+    rom[0x0400] = 0x40;
+    rom[0x0401] = 0xfe;
+    b.load_main_flash(&rom);
+    b.load_panel_flash(&rom);
+
+    let mut dsp_l2 = vec![0u8; 0x2000];
+    build_synthetic_dsp_uart_image(&mut dsp_l2);
+    b.attach_dsp(DspBoard::new_boxed());
+    assert!(b.load_dsp_bin(&dsp_l2, crate::dsp_board::DSP_L2_BASE + 0x400));
+    b.reset();
+
+    // Board audio helper getters
+    put_be32(
+        &mut *b.main_mcu.ram,
+        (0x00ff_23a6 - RAM_BASE) as usize,
+        14_200_000,
+    );
+    assert_eq!(b.active_vfo_hz(), 14_200_000);
+    b.main_mcu.ram[(0x00ff_244c - RAM_BASE) as usize] = 0x7f;
+    assert_eq!(b.af_dac_value(), 0x7f);
+    assert!(!b.scope_active());
+    b.main_mcu.ram[(0x00ff_8a57 - RAM_BASE) as usize] = 1;
+    assert!(b.scope_active());
+    b.main_mcu.ram[(0x00ff_8a57 - RAM_BASE) as usize] = 0;
+
+    // PH4 = 1 (mute) or PH5 = 0 (speaker relay open) => rx_hw_muted() == true
+    let phdr_off = (0x00ff_fba4 - IO_BASE) as usize;
+    b.main_mcu.io[phdr_off] = 0x20; // PH5=1, PH4=0 -> unmuted
+    assert!(!b.rx_hw_muted());
+    b.main_mcu.io[phdr_off] = 0x30; // PH5=1, PH4=1 -> muted
+    assert!(b.rx_hw_muted());
+    b.main_mcu.io[phdr_off] = 0x00; // PH5=0, PH4=0 -> relay open (muted)
+    assert!(b.rx_hw_muted());
+
+    // GP0[9] (bit 9 of gpio_in01): high in RX even if PH2=1; drops low only when tx_active && PH2=1
+    b.main_mcu.io[phdr_off] = 0x24; // PH5=1, PH2=1
+    b.dsp_mock.state.tx_active = 0;
+    b.main_mcu.ram[(0x00ff_2011 - RAM_BASE) as usize] = 0x00;
+    assert!(b.step_ms(1).is_ok());
+    assert_ne!(
+        b.dsp.as_deref().unwrap().state.gpio_in01 & (1 << 9),
+        0,
+        "GP0[9] must remain high during RX"
+    );
+
+    // Enter TX with PH2=0 -> GP0[9] stays high (TX mic hold active until carrier gate opens)
+    b.main_mcu.io[phdr_off] = 0x20; // PH2=0
+    b.dsp_mock.state.tx_active = 1;
+    assert!(b.step_ms(1).is_ok());
+    assert_ne!(
+        b.dsp.as_deref().unwrap().state.gpio_in01 & (1 << 9),
+        0,
+        "GP0[9] must remain high during TX while PH2 is low"
+    );
+
+    // Assert PH2 (TX carrier/SND gate) during TX -> GP0[9] drops low to release DSP mic hold
+    b.main_mcu.io[phdr_off] = 0x24; // PH2=1
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(
+        b.dsp.as_deref().unwrap().state.gpio_in01 & (1 << 9),
+        0,
+        "GP0[9] must drop low during TX when PH2 is asserted"
+    );
+    assert_eq!(
+        b.dsp.as_deref().unwrap().state.gpio_in01 & (1 << 28),
+        0,
+        "GP1[12] must also be low during TX"
+    );
+}

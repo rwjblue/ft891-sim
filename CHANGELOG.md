@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added freestanding `#![no_std]` `ft891_sim_core::dsp_audio` 96 kHz ↔ 48 kHz audio engine with a virtual HF 24 kHz 3rd-IF band synthesizer (`HfBand`, `CwPileup`, `TestBench`), broadband QRN impulses, 4+4 IIR all-pass Hilbert SSB voice modulator, coherent TX IF monitor demodulator, `GP0[9]` TX carrier gate (`PH2`) wiring in `Board`, and `wasm_audio_*` streaming exports in `ft891-sim-wasm` ([#15](https://github.com/rwjblue/ft891-sim/pull/15)).
+
 ### Changed
 
 - Added standalone repository documentation (`README.md`, `docs/architecture.md`, `docs/walkthrough.md`), removed the retired `PORT_BASE.toml` / `mise run sync-diff` C99-tracking scaffold, deprecated `ft891_sim_core::PORT_BASE_SHA`, scrubbed stale C99-port and drifted inline/rustdoc comments across all five crates, and enabled `cargo doc -D warnings` in local checks and CI ([#13](https://github.com/rwjblue/ft891-sim/pull/13)).
