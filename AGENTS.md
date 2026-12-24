@@ -13,6 +13,8 @@ Clean-room MIT Rust simulator workspace for the **Yaesu FT-891** (`MAIN` H8SX/16
 
 ## Commands
 
-- `mise run check` — formatting, `#![no_std]` checks, `clippy -D warnings`, `cargo doc -D warnings`, workspace tests, and WASM build/smoke test.
+- `mise run check` — formatting, `#![no_std]` checks, `clippy -D warnings`, `cargo doc -D warnings`, workspace tests, WASM build/smoke test, and Node-API build/test.
 - `mise run build-wasm` — build `dist/ft891sim.wasm` with `-C link-arg=--export-table`.
 - `mise run test-wasm` — build `dist/ft891sim.wasm` and verify exported `__indirect_function_table` hot-patching in Node.js.
+- `mise run build-napi` — build `dist/ft891sim.node` via plain `cargo build --release -p ft891-sim-napi`.
+- `mise run test-napi` — build `dist/ft891sim.node` and run Node.js N-API parity tests.

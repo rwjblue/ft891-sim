@@ -21,13 +21,18 @@
                            │                                    McASP0/EDMA3, NOR
                            └────────────────────────┬─────────────────────┘
                                                     │ C674xAotHook
-                              ┌─────────────────────┼─────────────────────┐
-                              ▼                     ▼                     ▼
-                       ft891-sim-jit         ft891-sim-ffi         ft891-sim-wasm
-                      (Cranelift JIT)        (libft891sim)        (ft891sim.wasm)
-                                                    │                     │
-                                             ft891-sim-cli       Browser JS JIT host
-                                      (h8sx-elf-run, c674x-*)  (ft891.n1rwj.com/simulator)
+                               ┌─────────────────────┼─────────────────────┐
+                               ▼                     ▼                     ▼
+                        ft891-sim-jit        ft891-sim-session       ft891-sim-wasm
+                       (Cranelift JIT)    (SimSession + snapshots)  (ft891sim.wasm)
+                                                     │                     │
+                                       ┌─────────────┴─────────────┐       │
+                                       ▼                           ▼       ▼
+                                ft891-sim-ffi              ft891-sim-napi  Browser JS JIT host
+                                (libft891sim)             (ft891sim.node) (ft891.n1rwj.com/simulator)
+                                       │
+                                ft891-sim-cli
+                         (h8sx-elf-run, c674x-*)
 ```
 
 ## 1. Dual-MCU Board (`H8SX/1653` MAIN + PANEL)
@@ -65,10 +70,10 @@ Attaching a `DspBoard` via `Board::attach_dsp` / `load_dsp_bin` / `load_dsp_dat`
 2. **Native Cranelift JIT (`ft891-sim-jit`):** Discovers reachable L2 packets, superblocks, and steady-state `SPLOOP` kernels and compiles them in memory with Cranelift (`x86_64`, `aarch64`, `riscv64`, `s390x`) with bounded SHA-256 caching and transparent interpreter fallback for cold instructions, guard PCs, and SMC writes.
 3. **Freestanding WASM indirect-table bridge (`ft891-sim-wasm`):** Compiles with `default-features = false, features = ["wasm-slim"]`, a static `5 MiB` `.bss` bump allocator (zero `memory.grow()` after instantiation), and `-C link-arg=--export-table`. A browser JS JIT host inspects `C674xCpu` offsets via `wasm_offset(0..=71)`, discovers L2 superblocks via `wasm_aot_discover*`, emits WebAssembly bytecode calling `rt_*` helpers directly, and hot-patches `wasm_get_aot_slot()` inside `__indirect_function_table` for zero-JS-crossing dispatch.
 
-## 4. Observers, Snapshots & FFI
+## 4. Observers, Snapshots & Native Frontends
 
 - **Execution observer (`observer` Cargo feature, on by default):** Attaches per-CPU `H8sxObserver` watch rules (PC, RAM, MMIO, stack floor, call/return/branch/IRQ edges) and `Fram` transaction tracing without overhead when compiled out (`--no-default-features`).
-- **Fixed-size snapshots (`ft891-sim-ffi::snapshot`):** Deterministic little-endian binary snapshots (`FT891SN2` magic) keeping `MAIN` flash, `PANEL` flash, and contiguous `MAIN` RAM + extended I/O + I/O banks at compile-time offsets so checkpoint verification and fast rollback work in constant time.
+- **Fixed-size snapshots (`ft891-sim-session::snapshot`):** Deterministic little-endian binary snapshots (`FT891SN2` magic) keeping `MAIN` flash, `PANEL` flash, and contiguous `MAIN` RAM + extended I/O + I/O banks at compile-time offsets so checkpoint verification and fast rollback work in constant time across both `ft891-sim-ffi` and `ft891-sim-napi`.
 
 ## 5. Scope & Intentional Boundaries
 

@@ -521,9 +521,9 @@ fn snapshot_restore_lossless_roundtrip_and_error_guards() {
 fn snapshot_places_main_ram_and_io_banks_contiguously() {
     let sim = SimGuard::new();
     let h = sim.as_ptr();
-    unsafe { &mut *h }.board.main_mcu.io_ext[0x123] = 0xa5;
-    unsafe { &mut *h }.board.main_mcu.io[(0x00ff_fba4 - ft891_sim_core::board::IO_BASE) as usize] =
-        0x44;
+    unsafe { &mut *h }.session.board_mut().main_mcu.io_ext[0x123] = 0xa5;
+    unsafe { &mut *h }.session.board_mut().main_mcu.io
+        [(0x00ff_fba4 - ft891_sim_core::board::IO_BASE) as usize] = 0x44;
     let sz = ft891_sim_state_size();
     let mut snap = vec![0u8; sz];
     assert_eq!(ft891_sim_snapshot(h, snap.as_mut_ptr(), sz), sz);

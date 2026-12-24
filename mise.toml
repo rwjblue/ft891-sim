@@ -3,7 +3,7 @@ rust = "1.100.1"
 node = "24.24.0"
 
 [tasks.check]
-description = "Run formatting, no_std checks, clippy, rustdoc, workspace tests, and WASM build/test"
+description = "Run formatting, no_std checks, clippy, rustdoc, workspace tests, WASM test, and N-API test"
 run = """
 set -euo pipefail
 cargo fmt --all -- --check
@@ -13,6 +13,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace
 mise run test-wasm
+mise run test-napi
 """
 
 [tasks.build-wasm]
@@ -24,7 +25,8 @@ RUSTFLAGS="-C link-arg=--export-table" \
   cargo build -p ft891-sim-wasm \
     --target wasm32-unknown-unknown \
     --profile release-wasm
-cp target/wasm32-unknown-unknown/release-wasm/ft891_sim_wasm.wasm dist/ft891sim.wasm
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+cp "$TARGET_DIR/wasm32-unknown-unknown/release-wasm/ft891_sim_wasm.wasm" dist/ft891sim.wasm
 ls -lh dist/ft891sim.wasm
 """
 
@@ -34,4 +36,28 @@ run = """
 set -euo pipefail
 mise run build-wasm
 node tests/wasm_table_spike.mjs dist/ft891sim.wasm
+"""
+
+[tasks.build-napi]
+description = "Build native Node-API addon dist/ft891sim.node"
+run = """
+set -euo pipefail
+mkdir -p dist
+cargo build --release -p ft891-sim-napi
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+case "$(uname -s)" in
+  Darwin) LIB="$TARGET_DIR/release/libft891_sim_napi.dylib" ;;
+  MINGW*|MSYS*|CYGWIN*) LIB="$TARGET_DIR/release/ft891_sim_napi.dll" ;;
+  *) LIB="$TARGET_DIR/release/libft891_sim_napi.so" ;;
+esac
+cp "$LIB" dist/ft891sim.node
+ls -lh dist/ft891sim.node
+"""
+
+[tasks.test-napi]
+description = "Build dist/ft891sim.node and run Node.js N-API parity tests"
+run = """
+set -euo pipefail
+mise run build-napi
+FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs
 """

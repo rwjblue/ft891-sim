@@ -14,8 +14,10 @@ name = "ft891sim"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+ft891-sim-session = { workspace = true }
+
+[dev-dependencies]
 ft891-sim-core = { workspace = true, features = ["std", "observer"] }
-ft891-sim-jit = { workspace = true }
 
 [lints]
 workspace = true
