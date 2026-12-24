@@ -35,3 +35,26 @@ jobs:
           cp target/wasm32-unknown-unknown/release-wasm/ft891_sim_wasm.wasm dist/ft891sim.wasm
           ls -lh dist/ft891sim.wasm
           node tests/wasm_table_spike.mjs dist/ft891sim.wasm
+      - name: Build and test Node-API addon
+        run: |
+          mkdir -p dist
+          cargo build --release -p ft891-sim-napi
+          cp target/release/libft891_sim_napi.so dist/ft891sim.node
+          ls -lh dist/ft891sim.node
+          FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs
+
+  napi-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build and test Node-API addon on macOS
+        run: |
+          mkdir -p dist
+          cargo build --release -p ft891-sim-napi
+          cp target/release/libft891_sim_napi.dylib dist/ft891sim.node
+          ls -lh dist/ft891sim.node
+          FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs

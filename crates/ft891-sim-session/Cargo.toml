@@ -1,0 +1,17 @@
+[package]
+name = "ft891-sim-session"
+description = "Stateful dual/tri-MCU FT-891 simulator session with JIT, snapshots, and observer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ft891-sim-core = { workspace = true, features = ["std", "observer"] }
+ft891-sim-jit = { workspace = true }
+
+[lints]
+workspace = true

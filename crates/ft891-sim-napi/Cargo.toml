@@ -1,0 +1,24 @@
+[package]
+name = "ft891-sim-napi"
+description = "Node-API (napi-rs) native addon binding for the FT-891 Rust simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ft891-sim-session = { workspace = true }
+napi = { version = "3", default-features = false, features = ["napi8", "dyn-symbols"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"
+
+[lints]
+workspace = true

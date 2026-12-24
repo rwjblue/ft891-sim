@@ -5,6 +5,11 @@
 
 use core::ffi::c_int;
 
+use ft891_sim_session::{
+    DspCmd, DspRtStatus, DspSummary, DvsState, RxFilter, SessionObsEvent, SessionObsRule,
+    SessionObsStatus, SimStatus,
+};
+
 /// Native observer ABI version (`FT891_SIM_OBS_ABI_VERSION`).
 pub const FT891_SIM_OBS_ABI_VERSION: u32 = 1;
 /// Maximum number of CPU observer watch rules (`FT891_SIM_OBS_MAX_RULES`).
@@ -423,4 +428,230 @@ pub struct Ft891SimObsStatus {
     pub fram_enabled: u8,
     /// Reserved padding byte.
     pub _pad: u8,
+}
+
+impl From<SimStatus> for Ft891SimStatus {
+    fn from(s: SimStatus) -> Self {
+        Self {
+            sim_ms: s.sim_ms,
+            main_pc: s.main_pc,
+            panel_pc: s.panel_pc,
+            main_fault_pc: s.main_fault_pc,
+            panel_fault_pc: s.panel_fault_pc,
+            main_fault_word: s.main_fault_word,
+            panel_fault_word: s.panel_fault_word,
+            main_status: s.main_status,
+            panel_status: s.panel_status,
+            panel_leds: s.panel_leds,
+            vdd_decivolts: s.vdd_decivolts,
+            lcd_write_count: s.lcd_write_count,
+            fram_read_count: s.fram_read_count,
+            fram_write_count: s.fram_write_count,
+            sci5_tx_total: s.sci5_tx_total,
+            sci4_panel_tx_total: s.sci4_panel_tx_total,
+            main_insns: s.main_insns,
+            panel_insns: s.panel_insns,
+            main_wdt_kicks: s.main_wdt_kicks,
+            panel_wdt_kicks: s.panel_wdt_kicks,
+            main_wdt_max_gap_ms: s.main_wdt_max_gap_ms,
+            panel_wdt_max_gap_ms: s.panel_wdt_max_gap_ms,
+            main_wdt_overflows: s.main_wdt_overflows,
+            panel_wdt_overflows: s.panel_wdt_overflows,
+            fc50_cmd_count: s.fc50_cmd_count,
+            main_wdt_enabled: u8::from(s.main_wdt_enabled),
+            panel_wdt_enabled: u8::from(s.panel_wdt_enabled),
+            fc50_attached: u8::from(s.fc50_attached),
+            fc50_wait_active: u8::from(s.fc50_wait_active),
+            sidetone_hz: s.sidetone_hz,
+            rf_scope_enabled: u8::from(s.rf_scope_enabled),
+            fc50_matched: u8::from(s.fc50_matched),
+            fc50_bypassed: u8::from(s.fc50_bypassed),
+            fc50_swr10: s.fc50_swr10,
+            fc50_mem_count: s.fc50_mem_count,
+            atas_attached: u8::from(s.atas_attached),
+            atas_motor_dir: s.atas_motor_dir,
+            atas_swr10: s.atas_swr10,
+            atas_overcurrent: u8::from(s.atas_overcurrent),
+            _pad_tail: 0,
+            fc50_tune_count: s.fc50_tune_count,
+            atas_pos_um: s.atas_pos_um,
+            atas_target_um: s.atas_target_um,
+            atas_move_ms: s.atas_move_ms,
+        }
+    }
+}
+
+impl From<DspSummary> for Ft891SimDspSummary {
+    fn from(s: DspSummary) -> Self {
+        Self {
+            version_major: s.version_major,
+            version_minor: s.version_minor,
+            link_ready: u8::from(s.link_ready),
+            tx_active: s.tx_active,
+            rx_mode: s.rx_mode,
+            tx_mode: s.tx_mode,
+            agc_enable: s.agc_enable,
+            agc_mode: s.agc_mode,
+            width_code: s.width_code,
+            rx_if_shift: s.rx_if_shift,
+            tx_if_shift: s.tx_if_shift,
+            cw_pitch_10hz: s.cw_pitch_10hz,
+            dnr_level: s.dnr_level,
+            auto_notch: s.auto_notch,
+            manual_notch: s.manual_notch,
+            contour_freq: s.contour_freq,
+            contour_level: s.contour_level,
+            contour_width: s.contour_width,
+            apf: s.apf,
+            nb_cfg: s.nb_cfg,
+            nb_level: s.nb_level,
+            tx_proc_level: s.tx_proc_level,
+            cmd_count: s.cmd_count,
+            poll_count: s.poll_count,
+        }
+    }
+}
+
+impl From<RxFilter> for Ft891SimRxFilter {
+    fn from(f: RxFilter) -> Self {
+        Self {
+            rebuilds: f.rebuilds,
+            width_op: f.width_op,
+            width_code: f.width_code,
+        }
+    }
+}
+
+impl From<DvsState> for Ft891SimDvsState {
+    fn from(st: DvsState) -> Self {
+        Self {
+            mode: st.mode,
+            active_ch: st.active_ch,
+            empty_mask: st.empty_mask,
+            _pad: 0,
+            elapsed_ms: st.elapsed_ms,
+            remaining_ms: st.remaining_ms,
+            event_seq: st.event_seq,
+            duration_ms: st.duration_ms,
+        }
+    }
+}
+
+impl From<DspCmd> for Ft891SimDspCmd {
+    fn from(c: DspCmd) -> Self {
+        Self {
+            op: c.op,
+            lo: c.lo,
+            hi: c.hi,
+            _pad: 0,
+            arg: c.arg,
+            _pad2: 0,
+        }
+    }
+}
+
+impl From<DspRtStatus> for Ft891SimDspRtStatus {
+    fn from(r: DspRtStatus) -> Self {
+        Self {
+            attached: u8::from(r.attached),
+            in_reset: u8::from(r.in_reset),
+            cpu_status: r.cpu_status,
+            reached_main: u8::from(r.reached_main),
+            aot_active: u8::from(r.aot_active),
+            aot_cache_hit: u8::from(r.aot_cache_hit),
+            dvs_flash_guard: u8::from(r.dvs_flash_guard),
+            dvs_guard_trip: r.dvs_guard_trip,
+            pc: r.pc,
+            fault_pc: r.fault_pc,
+            fault_addr: r.fault_addr,
+            dvs_guard_pc: r.dvs_guard_pc,
+            dvs_guard_addr: r.dvs_guard_addr,
+            _pad0: 0,
+            total_cycles: r.total_cycles,
+            active_cycles: r.active_cycles,
+            idle_cycles: r.idle_cycles,
+            megpd_sleep_cycles: r.megpd_sleep_cycles,
+            packets_executed: r.packets_executed,
+            int5_frames: r.int5_frames,
+            audio_frames_published: r.audio_frames_published,
+            audio_frames_consumed: r.audio_frames_consumed,
+            audio_frame_overruns: r.audio_frame_overruns,
+            emifa_writes: r.emifa_writes,
+            emifa_sbl_faults: r.emifa_sbl_faults,
+            uart_rx_count: r.uart_rx_count,
+            uart_tx_count: r.uart_tx_count,
+            spi1_transfers: r.spi1_transfers,
+            int5_count: r.int5_count,
+            int5_cycles_min: r.int5_cycles_min,
+            int5_cycles_max: r.int5_cycles_max,
+            int5_cycles_sum: r.int5_cycles_sum,
+            int5_overruns: r.int5_overruns,
+            frame4ms_count: r.frame4ms_count,
+            frame4ms_active_min: r.frame4ms_active_min,
+            frame4ms_active_max: r.frame4ms_active_max,
+            frame4ms_active_sum: r.frame4ms_active_sum,
+            frame4ms_overruns: r.frame4ms_overruns,
+            gp1_0_high_cycles: r.gp1_0_high_cycles,
+            gp1_1_high_cycles: r.gp1_1_high_cycles,
+            tx_audio_blocks: r.tx_audio_blocks,
+            tx_audio_checksum: r.tx_audio_checksum,
+        }
+    }
+}
+
+impl From<Ft891SimObsRule> for SessionObsRule {
+    fn from(r: Ft891SimObsRule) -> Self {
+        Self {
+            lo: r.lo,
+            hi: r.hi,
+            flags: r.flags,
+            board: r.board,
+        }
+    }
+}
+
+impl From<SessionObsEvent> for Ft891SimObsEvent {
+    fn from(e: SessionObsEvent) -> Self {
+        Self {
+            seq: e.seq,
+            sim_ms: e.sim_ms,
+            insn: e.insn,
+            fg_insn: e.fg_insn,
+            epoch: e.epoch,
+            pc: e.pc,
+            addr: e.addr,
+            value: e.value,
+            old_value: e.old_value,
+            initiator_pc: e.initiator_pc,
+            tx_id: e.tx_id,
+            er: e.er,
+            irq_depth: e.irq_depth,
+            aux: e.aux,
+            board: e.board,
+            kind: e.kind,
+            width: e.width,
+            ccr: e.ccr,
+            exr: e.exr,
+            flags: e.flags,
+            _pad: [0; 2],
+        }
+    }
+}
+
+impl From<SessionObsStatus> for Ft891SimObsStatus {
+    fn from(s: SessionObsStatus) -> Self {
+        Self {
+            version: s.version,
+            epoch: s.epoch,
+            capacity: s.capacity,
+            buffered: s.buffered,
+            emitted: s.emitted,
+            total_matched: s.total_matched,
+            dropped: s.dropped,
+            enabled: u8::from(s.enabled),
+            overflow: u8::from(s.overflow),
+            fram_enabled: u8::from(s.fram_enabled),
+            _pad: 0,
+        }
+    }
 }

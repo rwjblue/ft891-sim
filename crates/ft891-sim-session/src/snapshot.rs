@@ -1,9 +1,8 @@
 //! Deterministic, fixed-size little-endian binary snapshot/restore for dual-MCU [`Board`] state.
 //!
 //! Keeps `MAIN` flash, `PANEL` flash, and `MAIN` RAM at known compile-time byte offsets so
-//! `ft891_sim_observer_snapshot_checkpoint` and `ft891_sim_observer_restore_checkpoint` can
-//! verify flash equality, snapshot provenance, and immediate in-place `MAIN` RAM edits
-//! without decoding the full snapshot.
+//! observed checkpoint snapshot/restore can verify flash equality, snapshot provenance, and
+//! immediate in-place `MAIN` RAM edits deterministically.
 
 use ft891_sim_core::board::{
     Atas, Board, CAT_FIFO_SIZE, FC50_FIFO_SIZE, FC50_MEM_SLOTS, FLASH_SIZE, Fc50, IO_EXT_SIZE,
@@ -17,6 +16,18 @@ use ft891_sim_core::fram::{FRAM_SIZE, Fram, FramRawState, FramState};
 use ft891_sim_core::h8sx::{H8sxCpu, H8sxStatus};
 
 const MAGIC: [u8; 8] = *b"FT891SN2";
+
+/// Error returned when decoding a malformed or incompatible board snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapshotError;
+
+impl core::fmt::Display for SnapshotError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("invalid FT-891 board snapshot")
+    }
+}
+
+impl std::error::Error for SnapshotError {}
 
 /// Byte offset of the 384 KiB `MAIN` flash image inside a serialized board snapshot.
 pub const MAIN_FLASH_OFFSET: usize = MAGIC.len();
@@ -1028,9 +1039,13 @@ pub fn encode_board(board: &Board, out: &mut [u8]) -> usize {
 
 /// Deserialize a complete dual-MCU [`Board`] snapshot atomically into `board`.
 ///
-/// Returns `Ok(())` on success, or `Err(())` without mutating `board` if `buf` has the wrong
-/// length, invalid header magic, invalid enum discriminants, or out-of-range FIFO indices.
-pub fn decode_board(board: &mut Board, buf: &[u8]) -> Result<(), ()> {
+/// Returns `Ok(())` on success, or `Err(SnapshotError)` without mutating `board` if `buf` has the
+/// wrong length, invalid header magic, invalid enum discriminants, or out-of-range FIFO indices.
+pub fn decode_board(board: &mut Board, buf: &[u8]) -> Result<(), SnapshotError> {
+    decode_board_inner(board, buf).map_err(|()| SnapshotError)
+}
+
+fn decode_board_inner(board: &mut Board, buf: &[u8]) -> Result<(), ()> {
     if buf.len() != STATE_SIZE {
         return Err(());
     }

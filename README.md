@@ -14,7 +14,9 @@ Clean-room MIT Rust simulator for the **Yaesu FT-891** transceiver — modeling 
 | --- | :---: | --- |
 | [`crates/ft891-sim-core`](crates/ft891-sim-core) | `crates.io` | `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero-dependency simulator core: `H8SX/1653` CPU (`h8sx`), SPI Mode 3 FRAM (`fram`), virtual DSP responder (`dsp_mock`), dual/tri-MCU board (`board`), `TMS320C6746` VLIW DSP core (`c674x`), DSP peripheral board (`dsp_board`), and feature-gated execution observers. |
 | [`crates/ft891-sim-jit`](crates/ft891-sim-jit) | internal | Pure-Rust Cranelift JIT accelerator for `TMS320C6746` L2 execute packets, superblocks, and steady-state `SPLOOP` kernels (`x86_64`, `aarch64`, `riscv64`, `s390x`, with safe interpreter fallback elsewhere). |
-| [`crates/ft891-sim-ffi`](crates/ft891-sim-ffi) | internal | `libft891sim` `cdylib` exporting 55 flat `extern "C"` symbols, `#[repr(C)]` telemetry structs, deterministic fixed-size board snapshots (`FT891SN2`), and provenance-checked observer checkpoints for C and Python `ctypes` frontends. |
+| [`crates/ft891-sim-session`](crates/ft891-sim-session) | internal | Pure-Rust stateful `SimSession` layer (board lifecycle, Cranelift JIT wiring, DSP PCM audio, deterministic `FT891SN2` board snapshots, and provenance-checked observer checkpoints) shared by native frontends. |
+| [`crates/ft891-sim-ffi`](crates/ft891-sim-ffi) | internal | `libft891sim` `cdylib` exporting 55 flat `extern "C"` symbols and 9 `#[repr(C)]` telemetry structs over `ft891-sim-session` for C and Python `ctypes` frontends. |
+| [`crates/ft891-sim-napi`](crates/ft891-sim-napi) | internal | Node-API (`napi-rs`) native addon exposing a disposable `RadioSim` class (`dist/ft891sim.node`) with owned typed arrays and `index.d.ts` declarations for Node.js/TypeScript callers without `npm` or `node-gyp`. |
 | [`crates/ft891-sim-wasm`](crates/ft891-sim-wasm) | internal | Freestanding `wasm32-unknown-unknown` build (`ft891sim.wasm`) with a static linear-memory allocator, 2 dual-MCU slots + shared Tri-MCU DSP, 97 `extern "C"` exports, `wasm_offset(0..=71)` layout introspection, and an exported `__indirect_function_table` JIT bridge. |
 | [`crates/ft891-sim-cli`](crates/ft891-sim-cli) | internal | Three native command-line tools: `h8sx-elf-run` (ELF32-H8300 runner), `c674x-run` (standalone DSP + WAV audio + 43-key JSON profiler), and `c674x-call` (interactive stdin/stdout DSP routine and `DspBoard` probe). |
 
@@ -60,7 +62,7 @@ println!("LCD writes: {}, first byte: {:#04x}", board.lcd_write_count, fb[0]);
 
 For Tri-MCU DSP attachment, `DspAudioHandler` audio callbacks, native Cranelift JIT, CLI usage, FFI, and WASM embedding, see the [Developer Walkthrough](docs/walkthrough.md).
 
-## CLI tools & WASM build
+## CLI tools, Node-API & WASM builds
 
 Build and run the native CLI tools directly with Cargo:
 
@@ -76,21 +78,22 @@ cargo run --release -p ft891-sim-cli --bin c674x-run -- \
 cargo run --release -p ft891-sim-cli --bin c674x-call -- path/to/dsp_l2.bin
 ```
 
-Build and smoke-test the freestanding WebAssembly module (`dist/ft891sim.wasm`):
+Build and smoke-test the freestanding WebAssembly module (`dist/ft891sim.wasm`) and Node-API addon (`dist/ft891sim.node`):
 
 ```sh
 mise run test-wasm
+mise run test-napi
 ```
 
 ## Local development
 
-Requires Rust `1.85+` (pinned via `mise.toml` along with Node.js for the WASM smoke test) and the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`).
+Requires Rust `1.85+` (`1.88+` for `ft891-sim-napi`, pinned via `mise.toml` along with Node.js for the WASM and N-API test suites) and the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`).
 
 ```sh
 mise run check
 ```
 
-`mise run check` runs `cargo fmt --all -- --check`, `#![no_std]` and `wasm-slim` feature checks on `ft891-sim-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace`, and `mise run test-wasm`.
+`mise run check` runs `cargo fmt --all -- --check`, `#![no_std]` and `wasm-slim` feature checks on `ft891-sim-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace`, `mise run test-wasm`, and `mise run test-napi`.
 
 ## Related repositories
 
