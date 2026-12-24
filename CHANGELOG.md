@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Extended `c674x-call` (`ft891-sim-cli`) with `write16`/`read16`, `read_reg`, and interactive `DspBoard` probe commands (`board_reset`, `board_rx_unmuted`, `board_default_uart`, `board_uart_cmd`, `board_run` with Cranelift JIT, `board_read16`, `board_read32`) so downstream DSP acceptance suites can inspect L2 state and staged UART toggles without compiling C probes.
+- Added `Board::step_main_insn` in `ft891-sim-core` so cycle-level serial timing probes can single-step `MAIN` against the live board bus without automated SCI wire pumps.
+- Extended `c674x-call` (`ft891-sim-cli`) with `write16`/`read16`, `read_reg`, and interactive `DspBoard` probe commands (`board_reset`, `board_rx_unmuted`, `board_default_uart`, `board_uart_cmd`, `board_run` with Cranelift JIT, `board_read16`, `board_read32`) so downstream DSP acceptance suites can inspect L2 state and staged UART toggles without compiling C probes ([#8](https://github.com/rwjblue/ft891-sim/pull/8)).
 - Ported the isolated TMS320C674x routine runner (`c674x-call` in `ft891-sim-cli`, matching `sim/tools/c674x_call.c` from `ft-891-firmware-study` `#755`) and updated `PORT_BASE.toml` to `337e2ab7` (`#757`) with `sim/tools/` tracked in `mise run sync-diff` ([#7](https://github.com/rwjblue/ft891-sim/pull/7)).
 - Synced `SPRUFE8B §4.2.14` 4-phase `MPYDP` operand sampling and its `INTDP -> MPYDP` regression test from `ft-891-firmware-study` `51167d20`, advancing `PORT_BASE.toml` to full upstream parity ([#6](https://github.com/rwjblue/ft891-sim/pull/6)).
 - Built the pure-Rust Cranelift (`0.121.2`) JIT accelerator (`ft891-sim-jit`) for TMS320C674x L2 execute packets, superblocks, and steady-state `SPLOOP` kernels with halfword + fetch-packet-header SMC invalidation and bounded SHA-256 in-memory caching, wired into `ft891-sim-ffi` and `c674x-run` ([#5](https://github.com/rwjblue/ft891-sim/pull/5)).
