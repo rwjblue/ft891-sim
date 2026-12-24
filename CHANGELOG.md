@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Ported the `#![no_std]` + `#![forbid(unsafe_code)]` H8SX/1653 CPU core (`h8sx`), 32 KiB Port F SPI Mode 3 FRAM (`fram`), virtual DSP `02-05` responder (`dsp_mock`), and dual-MCU FT-891 board (`board`) with feature-gated execution observers and ported unit test suites into `ft891-sim-core`.
+- Ported `h8sx-elf-run` (`ft891-sim-cli`) with ELF32-H8300 loading, magic syscall `0xc7`, `sleep` exit codes, `--strict`, `--stack-floor`, `--watch-pc-int`, `--watch-cycles-int`, and `--observe`/`--events` NDJSON v1 output.
+- Ported the `libft891sim` flat C ABI (`ft891-sim-ffi`) exporting all 54 `ft891_api.h` symbols, exact `#[repr(C)]` struct layouts, lossless fixed-size `Board` snapshot/restore (with `Fram`/`DspMock` raw-state helpers in `ft891-sim-core`), and full dual-MCU + FRAM observer/checkpoint provenance.
+- Ported the `#![no_std]` + `#![forbid(unsafe_code)]` H8SX/1653 CPU core (`h8sx`), 32 KiB Port F SPI Mode 3 FRAM (`fram`), virtual DSP `02-05` responder (`dsp_mock`), and dual-MCU FT-891 board (`board`) with feature-gated execution observers and ported unit test suites into `ft891-sim-core` ([#1](https://github.com/rwjblue/ft891-sim/pull/1)).
 - Added a minimal linear-memory bump `#[global_allocator]` in `ft891-sim-wasm` for freestanding `wasm32-unknown-unknown` builds.
 - Initial `ft891-sim` Rust workspace scaffold (`ft891-sim-core`, `ft891-sim-jit`, `ft891-sim-ffi`, `ft891-sim-wasm`, `ft891-sim-cli`) and `wasm32-unknown-unknown` exported indirect-table spike.
 
