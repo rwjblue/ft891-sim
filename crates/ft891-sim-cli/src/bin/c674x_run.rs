@@ -17,10 +17,11 @@ use std::sync::{Arc, Mutex};
 
 use ft891_sim_core::c674x::C674xStatus;
 use ft891_sim_core::dsp_board::{
-    DSP_ADDR_ENTRY, DSP_AUDIO_SAMPLE_RATE, DSP_CPU_HZ, DSP_FRAME4MS_BUDGET_CYCLES,
+    C674xAotHook, DSP_ADDR_ENTRY, DSP_AUDIO_SAMPLE_RATE, DSP_CPU_HZ, DSP_FRAME4MS_BUDGET_CYCLES,
     DSP_INT5_BUDGET_CYCLES, DSP_L2_SIZE, DSP_TIMED_CMD_MAX, DSP_UART_CMD_BYTES, DspAudioHandler,
     DspBoard, DspGuardTrip, dsp_guard_trip_name,
 };
+use ft891_sim_jit::{C674xJit, JitOptions};
 
 const MAX_PATCH_NAMES: usize = 32;
 const MAX_WAV_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -1016,13 +1017,35 @@ fn run_cli(args: &[String]) -> u8 {
         })));
     }
 
-    // Cranelift JIT integration hooks in here in Phase 5; accept CLI flags cleanly today.
     let _ = (&cfg.aot_cache_dir, &cfg.aot_cc);
-    if cfg.aot_verbose && cfg.use_aot {
-        eprintln!("c674x_jit: interpreter fallback (Cranelift JIT pending Phase 5)");
-    }
+    let mut jit = if cfg.use_aot && ft891_sim_jit::jit_supported() {
+        let opts = JitOptions {
+            entry_pc: cfg.entry_pc,
+            verbose: cfg.aot_verbose,
+        };
+        C674xJit::attach_dsp_board(&mut board, &opts)
+    } else {
+        None
+    };
 
-    let rc = board.run();
+    let rc = board.run_with_aot(jit.as_mut().map(|j| j as &mut dyn C674xAotHook));
+    if cfg.aot_verbose {
+        if let Some(j) = jit.as_ref() {
+            let st = j.stats();
+            eprintln!(
+                "c674x_jit: entries={} fallbacks={} packets={} sploops={} chunks={} cache_hit={} dirty={}",
+                st.jit_entries,
+                st.fallbacks,
+                st.packets_compiled,
+                st.sploops_compiled,
+                st.chunks_compiled,
+                st.cache_hit,
+                st.dirty
+            );
+        } else if cfg.use_aot {
+            eprintln!("c674x_jit: unavailable on this host, ran on interpreter");
+        }
+    }
     if rc != C674xStatus::Ok {
         if board.state.dvs_guard_trip != DspGuardTrip::None {
             let hint = if board.state.dvs_guard_trip == DspGuardTrip::EmifaSbl {
