@@ -1,0 +1,21 @@
+[package]
+name = "ft891-sim-core"
+description = "Clean-room no_std Rust simulator core for the Yaesu FT-891 (H8SX/1653 MAIN + PANEL and TMS320C6746 DSP)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+keywords = ["yaesu", "ft891", "ham-radio", "simulator", "emulator"]
+categories = ["emulators", "hardware-support", "no-std"]
+
+[features]
+default = ["observer"]
+alloc = []
+std = ["alloc"]
+observer = ["alloc"]
+wasm-slim = []
+
+[lints]
+workspace = true

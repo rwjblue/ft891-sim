@@ -1,0 +1,25 @@
+[package]
+name = "ft891-sim-cli"
+description = "Native CLI runners (h8sx-elf-run and c674x-run) for the FT-891 Rust simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "h8sx-elf-run"
+path = "src/bin/h8sx_elf_run.rs"
+
+[[bin]]
+name = "c674x-run"
+path = "src/bin/c674x_run.rs"
+
+[dependencies]
+ft891-sim-core = { workspace = true, features = ["std", "observer"] }
+ft891-sim-jit = { workspace = true }
+
+[lints]
+workspace = true

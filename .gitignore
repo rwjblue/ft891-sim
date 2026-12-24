@@ -1,0 +1,14 @@
+/target
+/dist
+AGENTS.local.md
+CLAUDE.local.md
+*.bin
+*.sfl
+*.SFL
+*.dat
+*.DAT
+*.zip
+*.ZIP
+*.wav
+*.WAV
+.DS_Store

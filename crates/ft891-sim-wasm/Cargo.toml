@@ -1,0 +1,19 @@
+[package]
+name = "ft891-sim-wasm"
+description = "Freestanding wasm32-unknown-unknown build of the FT-891 simulator and C674x WASM JIT bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ft891-sim-core = { workspace = true, default-features = false, features = ["wasm-slim"] }
+
+[lints]
+workspace = true

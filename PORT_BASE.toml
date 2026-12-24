@@ -1,0 +1,20 @@
+# Tracks parity against rwjblue/ft-891-firmware-study's C99 simulator.
+# Run `mise run sync-diff` to check for new upstream C commits.
+
+source = "https://github.com/rwjblue/ft-891-firmware-study"
+base_sha = "e95127d25f6bb15cf39d452155be52cb738a5b1f"
+
+[modules]
+h8sx = { status = "pending", sha = "" }
+fram = { status = "pending", sha = "" }
+dsp_mock = { status = "pending", sha = "" }
+ft891_board = { status = "pending", sha = "" }
+observer = { status = "pending", sha = "" }
+h8sx_elf_run = { status = "pending", sha = "" }
+ft891_api = { status = "pending", sha = "" }
+c674x = { status = "pending", sha = "" }
+ft891_dsp_board = { status = "pending", sha = "" }
+c674x_run = { status = "pending", sha = "" }
+wasm_api = { status = "pending", sha = "" }
+wasm_dsp_jit_bridge = { status = "pending", sha = "" }
+c674x_jit = { status = "pending", sha = "" }

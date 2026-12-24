@@ -1,0 +1,16 @@
+[package]
+name = "ft891-sim-jit"
+description = "Pure-Rust Cranelift JIT accelerator for the FT-891 TMS320C6746 DSP simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ft891-sim-core = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
