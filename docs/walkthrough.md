@@ -102,7 +102,21 @@ For tests that need exact per-instruction control over `MAIN` without automated 
 
 ---
 
-## 2. Running the Native CLI Tools (`ft891-sim-cli`)
+## 2. Running the Native TUI & CLI Tools (`ft891-sim-tui` & `ft891-sim-cli`)
+
+### `ft891-tui` — Interactive Dual/Tri-MCU Pixel-LCD Terminal Simulator
+
+Runs decoded `MAIN` + `PANEL` (and optional `DSP` `.dat` or 256 KiB L2 `.bin`) firmware interactively in any terminal with a live 160×48 Unicode half-block (`160x24`) or compact Braille (`80x12`, auto-fit or `z` / `--braille`) LCD, all 13 front-panel keys plus hold-latches (`F/A/B/C/L/M`) for chords, VFO/MULTI/RF-SQL encoders, AF pot, interactive `:` CAT prompt, PTT/CW/FC-50/meter sliders, live DSP `02-05` + C6746 RT telemetry, optional 96 kHz DSP WAV I/O, and atomic 32 KiB FRAM persistence (`R` power-cycles preserving FRAM).
+
+```sh
+cargo run --release -p ft891-sim-tui --bin ft891-tui -- \
+  --main path/to/main.bin \
+  --panel path/to/panel.bin \
+  --dsp path/to/dsp.dat \
+  --fram ~/.local/share/ft891-tui.fram
+```
+
+Pass `--help` for the full flag list (`--no-aot`, `--dsp-wav-in`, `--dsp-wav-out`, `--dsp-fail-on-overrun`, `--allow-dvs-flash`, `--braille`, `--label`).
 
 ### `ft891-rig` — Real-time FT-891 Station Bridge (PTY/TCP CAT + OS Audio + I/Q + KiwiSDR)
 

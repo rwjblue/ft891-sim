@@ -19,6 +19,7 @@ Clean-room MIT Rust simulator for the **Yaesu FT-891** transceiver — modeling 
 | [`crates/ft891-sim-napi`](crates/ft891-sim-napi) | internal | Node-API (`napi-rs`) native addon exposing a disposable `RadioSim` class (`dist/ft891sim.node`) with owned typed arrays and `index.d.ts` declarations for Node.js/TypeScript callers without `npm` or `node-gyp`. |
 | [`crates/ft891-sim-wasm`](crates/ft891-sim-wasm) | internal | Freestanding `wasm32-unknown-unknown` build (`ft891sim.wasm`) with a static linear-memory allocator, 2 dual-MCU slots + shared Tri-MCU DSP, 109 `extern "C"` exports (including `wasm_audio_*` 48 kHz + stereo I/Q streaming buffers), `wasm_offset(0..=71)` layout introspection, and an exported `__indirect_function_table` JIT bridge. |
 | [`crates/ft891-sim-cli`](crates/ft891-sim-cli) | internal | Four native command-line tools: `ft891-rig` (real-time Tri-MCU station bridge with virtual PTY/TCP CAT, full-duplex OS audio, stereo I/Q WAV, live KiwiSDR I/Q, and Unicode terminal LCD), `h8sx-elf-run` (ELF32-H8300 runner), `c674x-run` (standalone DSP + WAV audio + 43-key JSON profiler), and `c674x-call` (interactive stdin/stdout DSP routine and `DspBoard` probe). |
+| [`crates/ft891-sim-tui`](crates/ft891-sim-tui) | internal | Interactive dual/tri-MCU pixel-LCD terminal simulator (`ft891-tui`) built on `ft891-sim-session` and `crossterm` with 160×48 half-block/Braille rendering, all 13 front-panel keys + chord hold-latches, encoders/pots, CAT prompt, live meter/PTT/CW/FC-50 controls, DSP telemetry, WAV audio I/O, and FRAM persistence. |
 
 ## Quickstart (Rust)
 
@@ -67,6 +68,10 @@ For Tri-MCU DSP attachment, `DspAudioHandler` audio callbacks, native Cranelift 
 Build and run the native CLI tools directly with Cargo:
 
 ```sh
+# Launch the interactive pixel-LCD FT-891 terminal simulator (dual-MCU or Tri-MCU with --dsp)
+cargo run --release -p ft891-sim-tui --bin ft891-tui -- \
+  --main path/to/main.bin --panel path/to/panel.bin --dsp path/to/dsp.dat
+
 # Launch the live real-time FT-891 Station Bridge (virtual PTY CAT + OS audio + terminal LCD)
 cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip path/to/FT-891_Firmware_Update_2022_12.zip --pty-link /tmp/ft891-cat
