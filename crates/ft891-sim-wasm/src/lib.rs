@@ -20,7 +20,7 @@ use ft891_sim_core::c674x::{
     C674xCachedPkt, C674xInsn, C674xOp, C674xPktCache, C674xSploopTpl, COLD_POOL_CAP, L2_HW_COUNT,
     OP_POOL_CAP, PKT_POOL_CAP, SPLOOP_CACHE_CAP,
 };
-use ft891_sim_core::dsp_audio::{AudioScene, DspAudioEngine, RadioAudioParams};
+use ft891_sim_core::dsp_audio::{AudioScene, DspAudioEngine};
 use ft891_sim_core::dsp_board::{DSP_L2_SIZE, DspBoard};
 use ft891_sim_core::fram::FRAM_SIZE;
 
@@ -515,37 +515,7 @@ pub extern "C" fn wasm_step_ms(slot: u32, ms: u32) -> i32 {
     let Some(b) = rt.slot_board_mut(slot) else {
         return -1;
     };
-    if b.dsp.is_some() {
-        let vfo_hz = b.active_vfo_hz();
-        let scope_active = b.scope_active();
-        let tx_active =
-            b.dsp_mock.state.tx_active != 0 || (b.read_main_ram(0x00ff_2011) & 0x80) != 0;
-        let rx_mode = b.dsp_mock.state.rx_mode;
-        let rx_if_shift_hz = b.dsp_mock.rx_if_shift_hz();
-        let tx_mode = b.dsp_mock.state.tx_mode;
-        let tx_if_shift_hz = b.dsp_mock.tx_if_shift_hz();
-        let cw_pitch_hz = b.dsp_mock.state.cw_pitch_10hz.saturating_mul(10);
-        if let Some(dsp) = b.dsp.as_deref_mut()
-            && let Some(eng) = dsp
-                .state
-                .audio_handler
-                .as_deref_mut()
-                .and_then(|h| h.as_any_mut())
-                .and_then(|a| a.downcast_mut::<DspAudioEngine>())
-            && eng.is_enabled()
-        {
-            eng.set_radio_params(RadioAudioParams {
-                vfo_hz,
-                rx_mode,
-                rx_if_shift_hz,
-                tx_mode,
-                tx_if_shift_hz,
-                cw_pitch_hz: if cw_pitch_hz == 0 { 700 } else { cw_pitch_hz },
-                tx_active,
-                scope_active,
-            });
-        }
-    }
+    b.sync_dsp_audio_params();
     let mut hook = WasmAotHook;
     if b.step_ms_with_dsp_aot(ms, Some(&mut hook)).is_ok() {
         0
@@ -1127,7 +1097,44 @@ pub extern "C" fn wasm_audio_clear_rx_voice() {
     }
 }
 
-/// Compact live audio telemetry getter (`field_id` `0..=9`) for `slot`.
+/// Configures real stereo SDR I/Q reception (`center_hz`, `sample_rate_hz`, `swap_iq != 0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_set_rx_iq(center_hz: u32, sample_rate_hz: u32, swap_iq: u32) {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    rt.audio_engine_mut()
+        .set_rx_iq_config(center_hz, sample_rate_hz, swap_iq != 0);
+}
+
+/// Pushes `complex_frames` interleaved `(I, Q)` float pairs (clamped to `2_048` frames = `4_096`
+/// floats) from [`wasm_audio_in_buf_ptr`] into the stereo RX I/Q mixer and 64-bin FFT scope.
+/// Returns the number of complex frames accepted.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_push_rx_iq(complex_frames: u32) -> u32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    let frames = (complex_frames as usize).min(WASM_AUDIO_BUF_CAP / 2);
+    if frames == 0 {
+        return 0;
+    }
+    let _ = rt.audio_engine_mut();
+    let Some(eng) = find_audio_engine_mut(&mut rt.boards, &mut rt.detached_dsp) else {
+        return 0;
+    };
+    eng.push_rx_iq_interleaved_f32(&rt.audio_in_buf[..frames * 2]) as u32
+}
+
+/// Clears any queued stereo RX I/Q samples and resets the I/Q scope spectrum.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_audio_clear_rx_iq() {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    if let Some(eng) = rt.audio_engine_existing_mut() {
+        eng.clear_rx_iq();
+    }
+}
+
+/// Compact live audio telemetry getter (`field_id` `0..=12`) for `slot`.
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_audio_get_stat(slot: u32, field_id: u32) -> u32 {
     // SAFETY: single-threaded WASM runtime.
@@ -1155,6 +1162,9 @@ pub extern "C" fn wasm_audio_get_stat(slot: u32, field_id: u32) -> u32 {
                 4 => st.tx_if_rms_q15,
                 5 => st.rx_if_rms_q15,
                 9 => u32::from(eng.is_enabled()),
+                10 => st.iq_ring_avail,
+                11 => st.iq_center_hz,
+                12 => st.iq_sample_rate_hz,
                 _ => 0,
             }
         }
@@ -1252,6 +1262,14 @@ mod tests {
         assert_eq!(wasm_audio_get_stat(0, 2), 32);
         wasm_audio_clear_rx_voice();
         assert_eq!(wasm_audio_get_stat(0, 2), 0);
+
+        wasm_audio_set_rx_iq(14_030_000, 48_000, 0);
+        assert_eq!(wasm_audio_push_rx_iq(32), 32);
+        assert_eq!(wasm_audio_get_stat(0, 10), 32);
+        assert_eq!(wasm_audio_get_stat(0, 11), 14_030_000);
+        assert_eq!(wasm_audio_get_stat(0, 12), 48_000);
+        wasm_audio_clear_rx_iq();
+        assert_eq!(wasm_audio_get_stat(0, 10), 0);
 
         // Drain returns 0 when nothing has been written by McASP0 yet.
         assert_eq!(wasm_audio_drain_tx(64), 0);

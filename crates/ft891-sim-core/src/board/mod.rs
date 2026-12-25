@@ -22,6 +22,7 @@ mod tests;
 use alloc::boxed::Box;
 
 use crate::c674x::C674xStatus;
+use crate::dsp_audio::{DspAudioEngine, RadioAudioParams, RfScopeSpectrum, virtual_hf_scope_adc};
 use crate::dsp_board::{
     C674xAotHook, DSP_ADDR_ENTRY, DSP_CPU_HZ, DSP_L2_SIZE, DSP_MAX_GUARD_PCS, DspBoard,
 };
@@ -1153,182 +1154,15 @@ const fn smeter_strength_to_dsp_raw(strength: u8) -> u8 {
 }
 
 #[allow(clippy::too_many_lines)]
-fn synthetic_rf_scope_adc(freq_hz: u32, sim_ms: u64) -> u8 {
-    struct RfBeacon {
-        freq_hz: u32,
-        half_width_hz: u32,
-        strength: u8,
+fn synthetic_rf_scope_adc(
+    override_spec: Option<&RfScopeSpectrum>,
+    freq_hz: u32,
+    sim_ms: u64,
+) -> u8 {
+    match override_spec {
+        Some(spec) => spec.sample_adc(freq_hz),
+        None => virtual_hf_scope_adc(freq_hz, sim_ms),
     }
-    const BEACONS: [RfBeacon; 28] = [
-        // 80m
-        RfBeacon {
-            freq_hz: 3_530_000,
-            half_width_hz: 800,
-            strength: 150,
-        },
-        RfBeacon {
-            freq_hz: 3_573_000,
-            half_width_hz: 2_200,
-            strength: 195,
-        },
-        RfBeacon {
-            freq_hz: 3_850_000,
-            half_width_hz: 2_600,
-            strength: 145,
-        },
-        // 40m
-        RfBeacon {
-            freq_hz: 7_000_000,
-            half_width_hz: 900,
-            strength: 165,
-        },
-        RfBeacon {
-            freq_hz: 7_028_000,
-            half_width_hz: 700,
-            strength: 185,
-        },
-        RfBeacon {
-            freq_hz: 7_040_000,
-            half_width_hz: 650,
-            strength: 140,
-        },
-        RfBeacon {
-            freq_hz: 7_074_000,
-            half_width_hz: 2_400,
-            strength: 215,
-        },
-        RfBeacon {
-            freq_hz: 7_185_000,
-            half_width_hz: 2_800,
-            strength: 175,
-        },
-        RfBeacon {
-            freq_hz: 7_200_000,
-            half_width_hz: 2_600,
-            strength: 160,
-        },
-        // 30m
-        RfBeacon {
-            freq_hz: 10_106_000,
-            half_width_hz: 700,
-            strength: 155,
-        },
-        RfBeacon {
-            freq_hz: 10_136_000,
-            half_width_hz: 2_200,
-            strength: 200,
-        },
-        // 20m
-        RfBeacon {
-            freq_hz: 14_028_000,
-            half_width_hz: 700,
-            strength: 180,
-        },
-        RfBeacon {
-            freq_hz: 14_060_000,
-            half_width_hz: 650,
-            strength: 190,
-        },
-        RfBeacon {
-            freq_hz: 14_074_000,
-            half_width_hz: 2_500,
-            strength: 225,
-        },
-        RfBeacon {
-            freq_hz: 14_200_000,
-            half_width_hz: 2_800,
-            strength: 175,
-        },
-        RfBeacon {
-            freq_hz: 14_230_000,
-            half_width_hz: 2_600,
-            strength: 155,
-        },
-        RfBeacon {
-            freq_hz: 14_285_000,
-            half_width_hz: 2_800,
-            strength: 195,
-        },
-        // 17m
-        RfBeacon {
-            freq_hz: 18_080_000,
-            half_width_hz: 700,
-            strength: 150,
-        },
-        RfBeacon {
-            freq_hz: 18_100_000,
-            half_width_hz: 2_200,
-            strength: 185,
-        },
-        RfBeacon {
-            freq_hz: 18_130_000,
-            half_width_hz: 2_500,
-            strength: 145,
-        },
-        // 15m
-        RfBeacon {
-            freq_hz: 21_028_000,
-            half_width_hz: 700,
-            strength: 165,
-        },
-        RfBeacon {
-            freq_hz: 21_074_000,
-            half_width_hz: 2_400,
-            strength: 205,
-        },
-        RfBeacon {
-            freq_hz: 21_300_000,
-            half_width_hz: 2_800,
-            strength: 165,
-        },
-        // 10m & 6m
-        RfBeacon {
-            freq_hz: 28_028_000,
-            half_width_hz: 700,
-            strength: 155,
-        },
-        RfBeacon {
-            freq_hz: 28_074_000,
-            half_width_hz: 2_400,
-            strength: 195,
-        },
-        RfBeacon {
-            freq_hz: 28_400_000,
-            half_width_hz: 2_800,
-            strength: 180,
-        },
-        RfBeacon {
-            freq_hz: 50_125_000,
-            half_width_hz: 2_600,
-            strength: 150,
-        },
-        RfBeacon {
-            freq_hz: 50_313_000,
-            half_width_hz: 2_400,
-            strength: 200,
-        },
-    ];
-    let mut hash = (freq_hz >> 7) ^ ((sim_ms >> 6) as u32);
-    hash ^= hash >> 16;
-    hash = hash.wrapping_mul(0x045d_9f3b);
-    hash ^= hash >> 16;
-    let mut level = 26 + (hash & 0x0f);
-
-    for (i, b) in BEACONS.iter().enumerate() {
-        let dist = freq_hz.abs_diff(b.freq_hz);
-        let w = b.half_width_hz;
-        if dist < w {
-            let mut sig = (u32::from(b.strength) * (w - dist)) / w;
-            let qsb = (((sim_ms >> 7) as u32).wrapping_add((i as u32) * 7)) & 0x0f;
-            if sig > qsb {
-                sig -= qsb;
-            }
-            if sig > level {
-                level = sig;
-            }
-        }
-    }
-    level.min(255) as u8
 }
 
 fn rev_adc_for_swr10_ram(ram: &[u8], fwd_adc: u8, swr10: u8) -> u8 {
@@ -1441,6 +1275,9 @@ pub struct Board {
     pub panel_adc_an0: u8,
     /// Synthesize HF beacons on `MAIN AN3` during scope sweeps.
     pub rf_scope_enabled: bool,
+    /// Optional live 64-bin RF spectrum override (e.g. from [`DspAudioEngine::iq_scope_spectrum`])
+    /// sampled by `MAIN AN3` during active RF scope sweeps.
+    pub rf_scope_override: Option<RfScopeSpectrum>,
 
     /// Total simulated milliseconds since reset.
     pub sim_ms: u64,
@@ -1514,6 +1351,7 @@ impl Clone for Board {
             adc_vdd: self.adc_vdd,
             panel_adc_an0: self.panel_adc_an0,
             rf_scope_enabled: self.rf_scope_enabled,
+            rf_scope_override: self.rf_scope_override,
             sim_ms: self.sim_ms,
             main_insns_per_slice: self.main_insns_per_slice,
             panel_insns_per_slice: self.panel_insns_per_slice,
@@ -1590,6 +1428,7 @@ impl Board {
             adc_vdd: 0,
             panel_adc_an0: 0,
             rf_scope_enabled: false,
+            rf_scope_override: None,
             sim_ms: 0,
             main_insns_per_slice: 0,
             panel_insns_per_slice: 0,
@@ -1693,6 +1532,7 @@ impl Board {
         self.enc3_count = 0;
 
         self.rf_scope_enabled = true;
+        self.rf_scope_override = None;
         self.adc_vdd = 0x8a;
         self.adc_fwd_power = 0x80;
         self.adc_rev_power = 0x08;
@@ -2234,6 +2074,7 @@ impl Board {
             adc_id_current: self.adc_id_current,
             adc_vdd: self.adc_vdd,
             rf_scope_enabled: self.rf_scope_enabled,
+            rf_scope_override: self.rf_scope_override,
             sim_ms: self.sim_ms,
             dsp: self.dsp.as_deref_mut(),
             dsp_aot,
@@ -3348,6 +3189,47 @@ impl Board {
         self.rf_scope_enabled = enabled;
     }
 
+    /// Synchronizes live radio tuning/mode state into an attached [`DspAudioEngine`] (if enabled)
+    /// and updates [`Self::rf_scope_override`] from its live stereo I/Q FFT spectrum.
+    pub fn sync_dsp_audio_params(&mut self) {
+        if self.dsp.is_none() {
+            self.rf_scope_override = None;
+            return;
+        }
+        let vfo_hz = self.active_vfo_hz();
+        let scope_active = self.scope_active();
+        let tx_active =
+            self.dsp_mock.state.tx_active != 0 || (self.read_main_ram(0x00ff_2011) & 0x80) != 0;
+        let rx_mode = self.dsp_mock.state.rx_mode;
+        let rx_if_shift_hz = self.dsp_mock.rx_if_shift_hz();
+        let tx_mode = self.dsp_mock.state.tx_mode;
+        let tx_if_shift_hz = self.dsp_mock.tx_if_shift_hz();
+        let cw_pitch_hz = self.dsp_mock.state.cw_pitch_10hz.saturating_mul(10);
+        let mut next_scope = None;
+        if let Some(dsp) = self.dsp.as_deref_mut()
+            && let Some(eng) = dsp
+                .state
+                .audio_handler
+                .as_deref_mut()
+                .and_then(|h| h.as_any_mut())
+                .and_then(|a| a.downcast_mut::<DspAudioEngine>())
+            && eng.is_enabled()
+        {
+            eng.set_radio_params(RadioAudioParams {
+                vfo_hz,
+                rx_mode,
+                rx_if_shift_hz,
+                tx_mode,
+                tx_if_shift_hz,
+                cw_pitch_hz: if cw_pitch_hz == 0 { 700 } else { cw_pitch_hz },
+                tx_active,
+                scope_active,
+            });
+            next_scope = eng.iq_scope_spectrum();
+        }
+        self.rf_scope_override = next_scope;
+    }
+
     /// Set WDT timeout overrides in ms (`0` = hardware `TCSR.CKS` timing).
     pub fn set_wdt_timeout(&mut self, main_timeout_ms: u32, panel_timeout_ms: u32) {
         self.main_mcu.wdt.timeout_ms = main_timeout_ms;
@@ -3615,6 +3497,7 @@ impl Board {
                 adc_id_current: self.adc_id_current,
                 adc_vdd: self.adc_vdd,
                 rf_scope_enabled: self.rf_scope_enabled,
+                rf_scope_override: self.rf_scope_override,
                 sim_ms: self.sim_ms,
                 fast_bus_enabled: self.fast_bus_enabled,
                 dsp: self.dsp.as_deref_mut(),
@@ -3665,6 +3548,7 @@ impl Board {
                 adc_id_current: self.adc_id_current,
                 adc_vdd: self.adc_vdd,
                 rf_scope_enabled: self.rf_scope_enabled,
+                rf_scope_override: self.rf_scope_override,
                 sim_ms: self.sim_ms,
                 fast_bus_enabled: self.fast_bus_enabled,
                 dsp: self.dsp.as_deref_mut(),
@@ -3771,6 +3655,7 @@ struct MainBus<'a, 'f, 'o, 'h, 'ah> {
     adc_id_current: u8,
     adc_vdd: u8,
     rf_scope_enabled: bool,
+    rf_scope_override: Option<RfScopeSpectrum>,
     sim_ms: u64,
     fast_bus_enabled: bool,
     dsp: Option<&'a mut DspBoard>,
@@ -3863,7 +3748,7 @@ impl MainBus<'_, '_, '_, '_, '_> {
                 self.mcu.ram[o + 2],
                 self.mcu.ram[o + 3],
             ]);
-            ch[3] = synthetic_rf_scope_adc(freq_hz, self.sim_ms);
+            ch[3] = synthetic_rf_scope_adc(self.rf_scope_override.as_ref(), freq_hz, self.sim_ms);
         } else {
             ch[3] = self.adc_id_current;
         }
@@ -4431,6 +4316,7 @@ struct MainSlowBus<'a, 'h, 'ah> {
     adc_id_current: u8,
     adc_vdd: u8,
     rf_scope_enabled: bool,
+    rf_scope_override: Option<RfScopeSpectrum>,
     sim_ms: u64,
     dsp: Option<&'a mut DspBoard>,
     dsp_aot: Option<&'h mut (dyn C674xAotHook + 'ah)>,
@@ -4499,7 +4385,7 @@ impl MainSlowBus<'_, '_, '_> {
         if self.rf_scope_enabled && !tx_active && scope_active != 0 {
             let o = (0x00ff_8a3c - RAM_BASE) as usize;
             let freq_hz = u32::from_be_bytes([ram[o], ram[o + 1], ram[o + 2], ram[o + 3]]);
-            ch[3] = synthetic_rf_scope_adc(freq_hz, self.sim_ms);
+            ch[3] = synthetic_rf_scope_adc(self.rf_scope_override.as_ref(), freq_hz, self.sim_ms);
         } else {
             ch[3] = self.adc_id_current;
         }

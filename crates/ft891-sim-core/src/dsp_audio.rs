@@ -111,6 +111,254 @@ pub struct AudioStats {
     pub tx_if_rms_q15: u32,
     /// Rolling RX `slot0` IF RMS amplitude (`0..=32768`, Q15 full-scale).
     pub rx_if_rms_q15: u32,
+    /// Available complex `(I, Q)` frames waiting in the stereo RX I/Q ring.
+    pub iq_ring_avail: u32,
+    /// Configured stereo RX I/Q center RF frequency in Hz (`0` if unconfigured).
+    pub iq_center_hz: u32,
+    /// Configured stereo RX I/Q sample rate in Hz (`0` if unconfigured).
+    pub iq_sample_rate_hz: u32,
+}
+
+/// 64-bin RF spectrum snapshot used by [`crate::board::Board`] to drive `MAIN`'s
+/// built-in LCD Band Scope (`MAIN AN3`) directly from live stereo I/Q streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RfScopeSpectrum {
+    /// Center RF frequency of the I/Q passband in Hz.
+    pub center_hz: u32,
+    /// Total passband span in Hz (equal to the I/Q sample rate).
+    pub span_hz: u32,
+    /// FFT-shifted log-compressed ADC power bins (`0..=255`; bin `0` = `-span/2`, bin `32` = DC).
+    pub bins: [u8; 64],
+}
+
+impl RfScopeSpectrum {
+    /// Samples the smoothed 64-bin spectrum at RF frequency `freq_hz` for `MAIN AN3`.
+    pub fn sample_adc(&self, freq_hz: u32) -> u8 {
+        if self.span_hz == 0 {
+            return 24;
+        }
+        let half = i64::from(self.span_hz) / 2;
+        let df = i64::from(freq_hz) - i64::from(self.center_hz);
+        if df < -half || df > half {
+            return 24;
+        }
+        // Map [-half, +half] using exact 64-bin FFT spacing (bin 32 == DC == center_hz)
+        let pos = ((df + half) as f64) * 64.0 / f64::from(self.span_hz);
+        if pos >= 63.0 {
+            return self.bins[63];
+        }
+        let idx = pos as usize;
+        let frac = (pos - (idx as f64)) as f32;
+        let a = f32::from(self.bins[idx]);
+        let b = f32::from(self.bins[idx + 1]);
+        (a + (b - a) * frac).clamp(0.0, 255.0) as u8
+    }
+}
+
+/// Computes `MAIN AN3` RF scope ADC level (`0..=255`) from the unified virtual HF band
+/// table shared with [`DspAudioEngine`] (`AudioScene::HfBand`).
+#[allow(clippy::too_many_lines)]
+pub fn virtual_hf_scope_adc(freq_hz: u32, sim_ms: u64) -> u8 {
+    struct RfBeacon {
+        freq_hz: u32,
+        half_width_hz: u32,
+        strength: u8,
+    }
+    const BEACONS: [RfBeacon; 33] = [
+        // 80m
+        RfBeacon {
+            freq_hz: 3_530_000,
+            half_width_hz: 800,
+            strength: 150,
+        },
+        RfBeacon {
+            freq_hz: 3_573_000,
+            half_width_hz: 2_200,
+            strength: 195,
+        },
+        RfBeacon {
+            freq_hz: 3_850_000,
+            half_width_hz: 2_600,
+            strength: 145,
+        },
+        // 40m
+        RfBeacon {
+            freq_hz: 7_000_000,
+            half_width_hz: 900,
+            strength: 165,
+        },
+        RfBeacon {
+            freq_hz: 7_028_000,
+            half_width_hz: 700,
+            strength: 185,
+        },
+        RfBeacon {
+            freq_hz: 7_030_000,
+            half_width_hz: 650,
+            strength: 190,
+        },
+        RfBeacon {
+            freq_hz: 7_040_000,
+            half_width_hz: 650,
+            strength: 145,
+        },
+        RfBeacon {
+            freq_hz: 7_074_000,
+            half_width_hz: 2_400,
+            strength: 215,
+        },
+        RfBeacon {
+            freq_hz: 7_185_000,
+            half_width_hz: 2_800,
+            strength: 175,
+        },
+        RfBeacon {
+            freq_hz: 7_200_000,
+            half_width_hz: 2_600,
+            strength: 175,
+        },
+        // 30m
+        RfBeacon {
+            freq_hz: 10_106_000,
+            half_width_hz: 700,
+            strength: 155,
+        },
+        RfBeacon {
+            freq_hz: 10_136_000,
+            half_width_hz: 2_200,
+            strength: 200,
+        },
+        // 20m
+        RfBeacon {
+            freq_hz: 14_028_000,
+            half_width_hz: 700,
+            strength: 180,
+        },
+        RfBeacon {
+            freq_hz: 14_030_000,
+            half_width_hz: 650,
+            strength: 195,
+        },
+        RfBeacon {
+            freq_hz: 14_030_550,
+            half_width_hz: 500,
+            strength: 165,
+        },
+        RfBeacon {
+            freq_hz: 14_060_000,
+            half_width_hz: 650,
+            strength: 190,
+        },
+        RfBeacon {
+            freq_hz: 14_074_000,
+            half_width_hz: 2_500,
+            strength: 225,
+        },
+        RfBeacon {
+            freq_hz: 14_200_000,
+            half_width_hz: 2_800,
+            strength: 185,
+        },
+        RfBeacon {
+            freq_hz: 14_201_200,
+            half_width_hz: 450,
+            strength: 170,
+        },
+        RfBeacon {
+            freq_hz: 14_230_000,
+            half_width_hz: 2_600,
+            strength: 155,
+        },
+        RfBeacon {
+            freq_hz: 14_250_000,
+            half_width_hz: 2_600,
+            strength: 165,
+        },
+        RfBeacon {
+            freq_hz: 14_285_000,
+            half_width_hz: 2_800,
+            strength: 195,
+        },
+        // 17m
+        RfBeacon {
+            freq_hz: 18_080_000,
+            half_width_hz: 700,
+            strength: 150,
+        },
+        RfBeacon {
+            freq_hz: 18_100_000,
+            half_width_hz: 2_200,
+            strength: 185,
+        },
+        RfBeacon {
+            freq_hz: 18_130_000,
+            half_width_hz: 2_500,
+            strength: 145,
+        },
+        // 15m
+        RfBeacon {
+            freq_hz: 21_028_000,
+            half_width_hz: 700,
+            strength: 165,
+        },
+        RfBeacon {
+            freq_hz: 21_074_000,
+            half_width_hz: 2_400,
+            strength: 205,
+        },
+        RfBeacon {
+            freq_hz: 21_300_000,
+            half_width_hz: 2_800,
+            strength: 165,
+        },
+        // 10m & 6m
+        RfBeacon {
+            freq_hz: 28_028_000,
+            half_width_hz: 700,
+            strength: 155,
+        },
+        RfBeacon {
+            freq_hz: 28_074_000,
+            half_width_hz: 2_400,
+            strength: 195,
+        },
+        RfBeacon {
+            freq_hz: 28_400_000,
+            half_width_hz: 2_800,
+            strength: 180,
+        },
+        RfBeacon {
+            freq_hz: 50_125_000,
+            half_width_hz: 2_600,
+            strength: 150,
+        },
+        RfBeacon {
+            freq_hz: 50_313_000,
+            half_width_hz: 2_400,
+            strength: 200,
+        },
+    ];
+    let mut hash = (freq_hz >> 7) ^ ((sim_ms >> 6) as u32);
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x045d_9f3b);
+    hash ^= hash >> 16;
+    let mut level = 26 + (hash & 0x0f);
+
+    for (i, b) in BEACONS.iter().enumerate() {
+        let dist = freq_hz.abs_diff(b.freq_hz);
+        let w = b.half_width_hz;
+        if dist < w {
+            let mut sig = (u32::from(b.strength) * (w - dist)) / w;
+            let qsb = (((sim_ms >> 7) as u32).wrapping_add((i as u32) * 7)) & 0x0f;
+            if sig > qsb {
+                sig -= qsb;
+            }
+            if sig > level {
+                level = sig;
+            }
+        }
+    }
+    level.min(255) as u8
 }
 
 /// Computes `(sin(x), cos(x))` in `#![no_std]` with double-precision minimax accuracy.
@@ -182,6 +430,7 @@ struct QuadOsc {
     dc: f32,
     ds: f32,
     freq_hz: f32,
+    sample_rate: f32,
     renorm_ctr: u16,
 }
 
@@ -193,15 +442,17 @@ impl QuadOsc {
             dc: 1.0,
             ds: 0.0,
             freq_hz: 0.0,
+            sample_rate: 0.0,
             renorm_ctr: 0,
         }
     }
 
     fn set_freq(&mut self, freq_hz: f32, sample_rate: f32) {
-        if (freq_hz - self.freq_hz).abs() <= 0.05 {
+        if (freq_hz - self.freq_hz).abs() <= 0.05 && (sample_rate - self.sample_rate).abs() <= 0.5 {
             return;
         }
         self.freq_hz = freq_hz;
+        self.sample_rate = sample_rate;
         let omega = TAU * f64::from(freq_hz) / f64::from(sample_rate);
         let (ds, dc) = sin_cos_f64(omega);
         self.dc = dc as f32;
@@ -249,6 +500,29 @@ impl Biquad {
             b2: 0.010_664_561,
             a1: -1.687_360_8,
             a2: 0.730_019,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// Computes a 2nd-order Butterworth LPF (`Q = 1/sqrt(2)`) at `cutoff_hz` for `sample_rate_hz`.
+    fn butterworth_lpf(cutoff_hz: f64, sample_rate_hz: f64) -> Self {
+        let fc = cutoff_hz.clamp(200.0, sample_rate_hz * 0.44);
+        let w0 = TAU * fc / sample_rate_hz;
+        let (sin_w0, cos_w0) = sin_cos_f64(w0);
+        // Q = 1/sqrt(2) => alpha = sin(w0) / sqrt(2)
+        let alpha = sin_w0 * core::f64::consts::FRAC_1_SQRT_2;
+        let a0_inv = 1.0 / (1.0 + alpha);
+        let b1 = (1.0 - cos_w0) * a0_inv;
+        let b0 = 0.5 * b1;
+        let a1 = (-2.0 * cos_w0) * a0_inv;
+        let a2 = (1.0 - alpha) * a0_inv;
+        Self {
+            b0: b0 as f32,
+            b1: b1 as f32,
+            b2: b0 as f32,
+            a1: a1 as f32,
+            a2: a2 as f32,
             z1: 0.0,
             z2: 0.0,
         }
@@ -861,8 +1135,369 @@ impl TxIfDemodulator {
     }
 }
 
+/// Capacity of the complex stereo RX I/Q ring buffer (`16,384` complex `(I, Q)` frames).
+pub const IQ_RING_CAP: usize = 16_384;
+const IQ_RING_MASK: usize = IQ_RING_CAP - 1;
+
+/// Synthetic 4-signal 8-FSK FT8 sub-band generator (`6.25 Hz` tone spacing, `160 ms` symbols,
+/// `12.64 s` TX / `2.36 s` pause cycle) active on standard HF/6m FT8 dial frequencies.
+struct SyntheticFt8Subband {
+    sample_ctr: u32,
+    oscs: [QuadOsc; 4],
+}
+
+impl SyntheticFt8Subband {
+    const DIAL_FREQS: [u32; 8] = [
+        3_573_000, 7_074_000, 10_136_000, 14_074_000, 18_100_000, 21_074_000, 28_074_000,
+        50_313_000,
+    ];
+    const COSTAS: [u8; 7] = [3, 1, 4, 0, 6, 5, 2];
+
+    const fn new() -> Self {
+        Self {
+            sample_ctr: 0,
+            oscs: [
+                QuadOsc::new(),
+                QuadOsc::new(),
+                QuadOsc::new(),
+                QuadOsc::new(),
+            ],
+        }
+    }
+
+    #[inline]
+    fn sample_if(&mut self, vfo_hz: i64, base_if: f32) -> f32 {
+        const OFFSETS: [f32; 4] = [680.0, 1_140.0, 1_590.0, 2_050.0];
+        const AMPS: [f32; 4] = [0.042, 0.055, 0.036, 0.048];
+        let mut found_offset = None;
+        for &dial in &Self::DIAL_FREQS {
+            let df = i64::from(dial) - vfo_hz;
+            if (-12_000..=12_000).contains(&df) {
+                found_offset = Some(df);
+                break;
+            }
+        }
+        let Some(df) = found_offset else {
+            return 0.0;
+        };
+
+        // 15-second FT8 cycle @ 96 kHz = 1,440,000 samples; 79 symbols * 15,360 = 1,213,440
+        let pos = self.sample_ctr;
+        self.sample_ctr = (self.sample_ctr + 1) % 1_440_000;
+        if pos >= 1_213_440 {
+            return 0.0;
+        }
+        let sym = pos / 15_360; // 0..79
+        let in_sym = pos % 15_360;
+        // Soft 5 ms symbol edge envelope
+        let env = if in_sym < 480 {
+            (in_sym as f32) / 480.0
+        } else if in_sym > 14_880 {
+            ((15_360 - in_sym) as f32) / 480.0
+        } else {
+            1.0
+        };
+
+        let sr = DSP_AUDIO_SAMPLE_RATE as f32;
+        let dial_if = base_if - (df as f32);
+        let mut sum = 0.0f32;
+        for (i, osc) in self.oscs.iter_mut().enumerate() {
+            let tone = if sym < 7 {
+                Self::COSTAS[sym as usize]
+            } else if (36..43).contains(&sym) {
+                Self::COSTAS[(sym - 36) as usize]
+            } else if sym >= 72 {
+                Self::COSTAS[(sym - 72) as usize]
+            } else {
+                // Deterministic pseudo-random 8-FSK payload symbol per station
+                let h = sym
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add((i as u32).wrapping_mul(0x9e37_79b9));
+                ((h >> 24) & 7) as u8
+            };
+            // FT8 is always USB (+offset RF -> dial_if - offset in inverted 3rd IF)
+            let tone_hz = dial_if - (OFFSETS[i] + f32::from(tone) * 6.25);
+            osc.set_freq(tone_hz, sr);
+            let (c, _) = osc.step();
+            sum += c * AMPS[i];
+        }
+        sum * env
+    }
+}
+
+/// Real-time complex stereo I/Q ring buffer, arbitrary-rate resampler (`4..192 kHz` → `96 kHz`),
+/// FT-891 inverted 24 kHz 3rd-IF mixer, and 64-point Hann-windowed radix-2 FFT for `MAIN AN3`.
+struct RxIqEngine {
+    buf: Box<[(f32, f32); IQ_RING_CAP]>,
+    head: usize,
+    tail: usize,
+    count: usize,
+    center_hz: u32,
+    sample_rate_hz: u32,
+    swap_iq: bool,
+    step_per_96k: f64,
+    frac: f64,
+    prev_i: f32,
+    prev_q: f32,
+    cur_i: f32,
+    cur_q: f32,
+    filt_i: f32,
+    filt_q: f32,
+    tune_osc: QuadOsc,
+    ch_lpf_i1: Biquad,
+    ch_lpf_i2: Biquad,
+    ch_lpf_q1: Biquad,
+    ch_lpf_q2: Biquad,
+    if_osc: QuadOsc,
+    active_hold: u32,
+    // 64-point FFT scope analyzer
+    fft_in: [(f32, f32); 64],
+    fft_pos: usize,
+    hann: [f32; 64],
+    scope_bins_f32: [f32; 64],
+    scope_valid: bool,
+}
+
+impl RxIqEngine {
+    fn new() -> Self {
+        let mut hann = [0.0f32; 64];
+        for (k, slot) in hann.iter_mut().enumerate() {
+            let (_, c) = sin_cos_f64(TAU * (k as f64) / 64.0);
+            *slot = (0.5 * (1.0 - c)) as f32;
+        }
+        let ch_lpf = Biquad::butterworth_lpf(6_000.0, 48_000.0);
+        Self {
+            buf: crate::alloc_array((0.0f32, 0.0f32)),
+            head: 0,
+            tail: 0,
+            count: 0,
+            center_hz: 14_030_000,
+            sample_rate_hz: 48_000,
+            swap_iq: false,
+            step_per_96k: 0.5,
+            frac: 0.0,
+            prev_i: 0.0,
+            prev_q: 0.0,
+            cur_i: 0.0,
+            cur_q: 0.0,
+            filt_i: 0.0,
+            filt_q: 0.0,
+            tune_osc: QuadOsc::new(),
+            ch_lpf_i1: ch_lpf,
+            ch_lpf_i2: ch_lpf,
+            ch_lpf_q1: ch_lpf,
+            ch_lpf_q2: ch_lpf,
+            if_osc: QuadOsc::new(),
+            active_hold: 0,
+            fft_in: [(0.0, 0.0); 64],
+            fft_pos: 0,
+            hann,
+            scope_bins_f32: [24.0; 64],
+            scope_valid: false,
+        }
+    }
+
+    fn set_config(&mut self, center_hz: u32, sample_rate_hz: u32, swap_iq: bool) {
+        let sr = sample_rate_hz.clamp(4_000, 192_000);
+        if self.sample_rate_hz != sr {
+            self.sample_rate_hz = sr;
+            self.step_per_96k = f64::from(sr) / f64::from(DSP_AUDIO_SAMPLE_RATE);
+            self.frac = 0.0;
+            self.fft_pos = 0;
+            let ch_lpf = Biquad::butterworth_lpf(6_000.0, f64::from(sr));
+            self.ch_lpf_i1 = ch_lpf;
+            self.ch_lpf_i2 = ch_lpf;
+            self.ch_lpf_q1 = ch_lpf;
+            self.ch_lpf_q2 = ch_lpf;
+            self.tune_osc = QuadOsc::new();
+        }
+        if self.center_hz != center_hz {
+            self.center_hz = center_hz;
+            self.scope_bins_f32.fill(24.0);
+        }
+        self.swap_iq = swap_iq;
+    }
+
+    fn clear(&mut self) {
+        self.head = 0;
+        self.tail = 0;
+        self.count = 0;
+        self.frac = 0.0;
+        self.prev_i = 0.0;
+        self.prev_q = 0.0;
+        self.cur_i = 0.0;
+        self.cur_q = 0.0;
+        self.filt_i = 0.0;
+        self.filt_q = 0.0;
+        self.ch_lpf_i1.reset();
+        self.ch_lpf_i2.reset();
+        self.ch_lpf_q1.reset();
+        self.ch_lpf_q2.reset();
+        self.tune_osc = QuadOsc::new();
+        self.active_hold = 0;
+        self.fft_pos = 0;
+        self.scope_bins_f32.fill(24.0);
+        self.scope_valid = false;
+    }
+
+    fn push_interleaved(&mut self, iq_pairs: &[f32]) -> usize {
+        let frames = iq_pairs.len() / 2;
+        let free = IQ_RING_CAP - self.count;
+        let n = frames.min(free);
+        for k in 0..n {
+            let i = iq_pairs[k * 2];
+            let q = if self.swap_iq {
+                -iq_pairs[k * 2 + 1]
+            } else {
+                iq_pairs[k * 2 + 1]
+            };
+            self.buf[self.head] = (i, q);
+            self.head = (self.head + 1) & IQ_RING_MASK;
+            self.fft_in[self.fft_pos] = (i, q);
+            self.fft_pos += 1;
+            if self.fft_pos == 64 {
+                self.fft_pos = 0;
+                self.update_fft_scope();
+            }
+        }
+        self.count += n;
+        if n > 0 {
+            self.active_hold = DSP_AUDIO_SAMPLE_RATE / 2; // 0.5s grace window
+        }
+        n
+    }
+
+    fn update_fft_scope(&mut self) {
+        let mut re = [0.0f32; 64];
+        let mut im = [0.0f32; 64];
+        // Bit-reversal permutation + Hann window
+        for k in 0..64usize {
+            let rev = k.reverse_bits() >> (usize::BITS - 6);
+            let w = self.hann[k];
+            re[rev] = self.fft_in[k].0 * w;
+            im[rev] = self.fft_in[k].1 * w;
+        }
+        // In-place radix-2 Cooley-Tukey 64-point FFT
+        let mut size = 2usize;
+        while size <= 64 {
+            let half = size >> 1;
+            let step_angle = -TAU / (size as f64);
+            for start in (0..64).step_by(size) {
+                for j in 0..half {
+                    let (ws, wc) = sin_cos_f64(step_angle * (j as f64));
+                    let wr = wc as f32;
+                    let wi = ws as f32;
+                    let u_idx = start + j;
+                    let v_idx = u_idx + half;
+                    let tr = wr * re[v_idx] - wi * im[v_idx];
+                    let ti = wr * im[v_idx] + wi * re[v_idx];
+                    re[v_idx] = re[u_idx] - tr;
+                    im[v_idx] = im[u_idx] - ti;
+                    re[u_idx] += tr;
+                    im[u_idx] += ti;
+                }
+            }
+            size <<= 1;
+        }
+        // FFT-shift into 64 bins: bin 0 = -Fs/2, bin 32 = DC, bin 63 = +Fs/2
+        for (k, bin) in self.scope_bins_f32.iter_mut().enumerate() {
+            let src = (k + 32) & 63;
+            let mag = sqrt_f32(re[src] * re[src] + im[src] * im[src]) * (1.0 / 16.0);
+            // Smooth log-like compression using fast fourth-root curve:
+            // noise (~0.002) -> ~28, S5 (~0.05) -> ~115, S9+ (~0.5) -> ~225
+            let root = sqrt_f32(sqrt_f32(mag.max(0.0)));
+            let adc = (24.0 + root * 225.0).clamp(24.0, 248.0);
+            *bin = *bin * 0.72 + adc * 0.28;
+        }
+        self.scope_valid = true;
+    }
+
+    fn scope_spectrum(&self) -> Option<RfScopeSpectrum> {
+        if !self.scope_valid || (self.count == 0 && self.active_hold == 0) {
+            return None;
+        }
+        let mut bins = [24u8; 64];
+        for (dst, &v) in bins.iter_mut().zip(self.scope_bins_f32.iter()) {
+            *dst = v.clamp(0.0, 255.0) as u8;
+        }
+        Some(RfScopeSpectrum {
+            center_hz: self.center_hz,
+            span_hz: self.sample_rate_hz,
+            bins,
+        })
+    }
+
+    #[inline]
+    fn pop_frame(&mut self) -> Option<(f32, f32)> {
+        if self.count == 0 {
+            return None;
+        }
+        let v = self.buf[self.tail];
+        self.tail = (self.tail + 1) & IQ_RING_MASK;
+        self.count -= 1;
+        Some(v)
+    }
+
+    /// Produces one `96 kHz` 24 kHz-centered 3rd-IF sample from the stereo I/Q stream,
+    /// or `None` when no I/Q stream is active.
+    #[inline]
+    fn next_96k_if(&mut self, vfo_hz: u32, base_if: f32) -> Option<f32> {
+        if self.count == 0 {
+            if self.active_hold > 0 {
+                self.active_hold -= 1;
+                return Some(0.0);
+            }
+            return None;
+        }
+        self.active_hold = DSP_AUDIO_SAMPLE_RATE / 2;
+
+        let df_tune = i64::from(vfo_hz) - i64::from(self.center_hz);
+        let in_band = df_tune.abs() <= i64::from(self.sample_rate_hz) / 2 + 6_000;
+        let iq_sr = self.sample_rate_hz as f32;
+
+        // Stage 1: Run DDC shift + 4th-order 6 kHz channel LPF at the input sample rate
+        // BEFORE any decimation so wide 192 kHz recordings never alias out-of-band stations.
+        self.tune_osc.set_freq(df_tune as f32, iq_sr);
+        self.frac += self.step_per_96k;
+        while self.frac >= 1.0 {
+            self.frac -= 1.0;
+            self.prev_i = self.cur_i;
+            self.prev_q = self.cur_q;
+            if let Some((ni, nq)) = self.pop_frame() {
+                let (ct, st) = self.tune_osc.step();
+                let i_bb = ni * ct + nq * st;
+                let q_bb = nq * ct - ni * st;
+                self.cur_i = self.ch_lpf_i2.process(self.ch_lpf_i1.process(i_bb));
+                self.cur_q = self.ch_lpf_q2.process(self.ch_lpf_q1.process(q_bb));
+            }
+        }
+
+        if !in_band {
+            return Some(0.0);
+        }
+
+        let t = self.frac as f32;
+        let mut i_ch = self.prev_i + (self.cur_i - self.prev_i) * t;
+        let mut q_ch = self.prev_q + (self.cur_q - self.prev_q) * t;
+
+        // Gentle anti-imaging smoothing when upsampling narrowband I/Q (e.g. 12-20 kHz KiwiSDR)
+        if self.sample_rate_hz <= 24_000 {
+            self.filt_i += (i_ch - self.filt_i) * 0.45;
+            self.filt_q += (q_ch - self.filt_q) * 0.45;
+            i_ch = self.filt_i;
+            q_ch = self.filt_q;
+        }
+
+        // Stage 2: Upconvert channelized baseband to FT-891 inverted 24 kHz 3rd IF (base_if):
+        // RF f_vfo + delta -> base_if - delta = Re{ conj(i_ch + j*q_ch) * exp(+j*2*pi*base_if*t) }
+        self.if_osc.set_freq(base_if, DSP_AUDIO_SAMPLE_RATE as f32);
+        let (ci, si) = self.if_osc.step();
+        Some((i_ch * ci + q_ch * si) * 0.65)
+    }
+}
+
 /// Complete `#![no_std]` `McASP0` 96 kHz ↔ Host 48 kHz audio bridge with built-in
-/// virtual HF 24 kHz 3rd-IF synthesizer and coherent TX IF monitor demodulator.
+/// virtual HF 24 kHz 3rd-IF synthesizer, stereo SDR I/Q mixer, and coherent TX IF monitor.
 pub struct DspAudioEngine {
     enabled: bool,
     scene: AudioScene,
@@ -871,15 +1506,17 @@ pub struct DspAudioEngine {
     tx_monitor_enabled: bool,
     params: RadioAudioParams,
 
-    // PRNG & QRN impulse timer
+    // PRNG, QSB fading & QRN impulse timer
     rng: u64,
+    qsb_ctr: u32,
     qrn_countdown: u32,
     qrn_burst_rem: u8,
 
-    // Virtual HF band stations
-    beacons: [MorseBeacon; 5],
+    // Virtual HF band stations (unified with virtual_hf_scope_adc)
+    beacons: [MorseBeacon; 11],
     pileup: [MorseBeacon; 3],
-    ssb_stations: [SyntheticSsbStation; 3],
+    ssb_stations: [SyntheticSsbStation; 9],
+    ft8_subband: SyntheticFt8Subband,
     qrm_osc: QuadOsc,
     bench_tone1: QuadOsc,
     bench_tone2: QuadOsc,
@@ -889,6 +1526,9 @@ pub struct DspAudioEngine {
     hilbert: Hilbert48k,
     rx_voice_ring: FloatRing,
     rx_voice_tail_rem: u16,
+
+    // Optional real stereo SDR I/Q input (lazy-allocated on first use)
+    rx_iq: Option<Box<RxIqEngine>>,
 
     // 48 kHz -> 96 kHz TX mic interpolator & ring
     mic_ring: FloatRing,
@@ -927,14 +1567,21 @@ impl DspAudioEngine {
             tx_monitor_enabled: true,
             params: RadioAudioParams::default(),
             rng: 0x9e37_79b9_7f4a_7c15,
+            qsb_ctr: 0,
             qrn_countdown: 8_000,
             qrn_burst_rem: 0,
             beacons: [
-                MorseBeacon::new(14_030_000, 0.080, 20, b"CQ POTA DE N1RWJ K "),
-                MorseBeacon::new(14_030_550, 0.055, 22, b"TEST DE W1AW "),
-                MorseBeacon::new(14_060_000, 0.045, 16, b"CQ QRP DE K1ABC K "),
+                MorseBeacon::new(3_530_000, 0.065, 18, b"CQ 80M DE W1AW K "),
+                MorseBeacon::new(7_028_000, 0.075, 21, b"CQ DX DE K1ZZ K "),
                 MorseBeacon::new(7_030_000, 0.080, 18, b"CQ POTA DE N1RWJ K "),
                 MorseBeacon::new(7_040_000, 0.050, 20, b"VVV DE W1AW "),
+                MorseBeacon::new(10_106_000, 0.060, 17, b"CQ QRP DE W1AW K "),
+                MorseBeacon::new(14_028_000, 0.072, 22, b"CQ DX DE G3XYZ K "),
+                MorseBeacon::new(14_030_000, 0.080, 20, b"CQ POTA DE N1RWJ K "),
+                MorseBeacon::new(14_030_550, 0.055, 22, b"TEST DE W1AW "),
+                MorseBeacon::new(14_060_000, 0.055, 16, b"CQ QRP DE K1ABC K "),
+                MorseBeacon::new(21_028_000, 0.065, 20, b"CQ 15M DE N1RWJ K "),
+                MorseBeacon::new(28_028_000, 0.060, 19, b"CQ 10M DE W1AW K "),
             ],
             pileup: [
                 MorseBeacon::new(0, 0.075, 20, b"CQ POTA DE N1RWJ K "),
@@ -942,10 +1589,17 @@ impl DspAudioEngine {
                 MorseBeacon::new(450, 0.045, 17, b"DE W1AW "),
             ],
             ssb_stations: [
-                SyntheticSsbStation::new(14_200_000, true, 0.095),
-                SyntheticSsbStation::new(14_250_000, true, 0.070),
+                SyntheticSsbStation::new(3_850_000, false, 0.075),
+                SyntheticSsbStation::new(7_185_000, false, 0.085),
                 SyntheticSsbStation::new(7_200_000, false, 0.095),
+                SyntheticSsbStation::new(14_200_000, true, 0.095),
+                SyntheticSsbStation::new(14_230_000, true, 0.070),
+                SyntheticSsbStation::new(14_250_000, true, 0.075),
+                SyntheticSsbStation::new(14_285_000, true, 0.085),
+                SyntheticSsbStation::new(21_300_000, true, 0.075),
+                SyntheticSsbStation::new(28_400_000, true, 0.080),
             ],
+            ft8_subband: SyntheticFt8Subband::new(),
             qrm_osc: QuadOsc::new(),
             bench_tone1: QuadOsc::new(),
             bench_tone2: QuadOsc::new(),
@@ -953,6 +1607,7 @@ impl DspAudioEngine {
             hilbert: Hilbert48k::new(),
             rx_voice_ring: FloatRing::new(),
             rx_voice_tail_rem: 0,
+            rx_iq: None,
             mic_ring: FloatRing::new(),
             mic_prev: 0.0,
             mic_cur: 0.0,
@@ -979,10 +1634,44 @@ impl DspAudioEngine {
             self.rx_voice_ring.clear();
             self.rx_voice_tail_rem = 0;
             self.hilbert.reset();
+            if let Some(iq) = self.rx_iq.as_deref_mut() {
+                iq.clear();
+            }
             self.rx_af_decim_phase = false;
             self.mic_sub_phase = false;
             self.tx_demod.reset();
         }
+    }
+
+    /// Configures real stereo SDR I/Q reception (`center_hz`, `sample_rate_hz`, optional
+    /// I/Q swap). Lazily allocates the 16,384-frame complex ring on first call.
+    pub fn set_rx_iq_config(&mut self, center_hz: u32, sample_rate_hz: u32, swap_iq: bool) {
+        let iq = self
+            .rx_iq
+            .get_or_insert_with(|| Box::new(RxIqEngine::new()));
+        iq.set_config(center_hz, sample_rate_hz, swap_iq);
+    }
+
+    /// Pushes interleaved stereo `(I, Q)` `f32` samples (`[i0, q0, i1, q1, ...]`) at the
+    /// configured I/Q sample rate. Returns the number of complex frames accepted.
+    pub fn push_rx_iq_interleaved_f32(&mut self, iq_pairs: &[f32]) -> usize {
+        let iq = self
+            .rx_iq
+            .get_or_insert_with(|| Box::new(RxIqEngine::new()));
+        iq.push_interleaved(iq_pairs)
+    }
+
+    /// Clears queued stereo I/Q samples and resets the I/Q scope spectrum.
+    pub fn clear_rx_iq(&mut self) {
+        if let Some(iq) = self.rx_iq.as_deref_mut() {
+            iq.clear();
+        }
+    }
+
+    /// Returns the live 64-bin I/Q power spectrum for `MAIN`'s built-in LCD RF Scope
+    /// when a stereo I/Q stream is active, or `None` to fall back to the virtual HF band.
+    pub fn iq_scope_spectrum(&self) -> Option<RfScopeSpectrum> {
+        self.rx_iq.as_deref()?.scope_spectrum()
     }
 
     /// Returns `true` when live audio synthesis/capture is active.
@@ -1040,6 +1729,10 @@ impl DspAudioEngine {
 
     /// Returns current ring occupancy and rolling IF peak/RMS telemetry.
     pub fn stats(&self) -> AudioStats {
+        let (iq_ring_avail, iq_center_hz, iq_sample_rate_hz) = match self.rx_iq.as_deref() {
+            Some(iq) => (iq.count as u32, iq.center_hz, iq.sample_rate_hz),
+            None => (0, 0, 0),
+        };
         AudioStats {
             tx_ring_avail: self.tx_out_ring.len() as u32,
             mic_ring_avail: self.mic_ring.len() as u32,
@@ -1047,6 +1740,9 @@ impl DspAudioEngine {
             tx_if_peak_q15: ((self.tx_demod.last_peak.clamp(0.0, 1.0)) * 32_768.0) as u32,
             tx_if_rms_q15: ((self.tx_demod.last_rms.clamp(0.0, 1.0)) * 32_768.0) as u32,
             rx_if_rms_q15: ((self.rx_last_rms.clamp(0.0, 1.0)) * 32_768.0) as u32,
+            iq_ring_avail,
+            iq_center_hz,
+            iq_sample_rate_hz,
         }
     }
 
@@ -1078,6 +1774,7 @@ impl DspAudioEngine {
     }
 
     /// Synthesizes one `96 kHz` `24 kHz`-centered 3rd-IF RX sample (`-1.0..=1.0`).
+    #[allow(clippy::too_many_lines)]
     pub fn synth_rx_if_sample(&mut self) -> f32 {
         let k_lo = compute_rx_k_lo_hz(
             self.params.rx_mode,
@@ -1089,7 +1786,14 @@ impl DspAudioEngine {
         let sr = DSP_AUDIO_SAMPLE_RATE as f32;
         let mut acc = 0.0f32;
 
-        // 1. External dropped RX voice WAV modulated onto current VFO as SSB
+        // 1a. Real stereo SDR I/Q stream mixed onto FT-891 24 kHz 3rd IF
+        if let Some(iq) = self.rx_iq.as_deref_mut()
+            && let Some(iq_if) = iq.next_96k_if(self.params.vfo_hz, base_if)
+        {
+            acc += iq_if;
+        }
+
+        // 1b. External dropped mono RX voice WAV modulated onto current VFO as SSB
         if self.rx_voice_ring.len() > 0 {
             self.rx_voice_tail_rem = 64;
         }
@@ -1111,22 +1815,30 @@ impl DspAudioEngine {
                 if self.noise_amp > 0.0 {
                     acc += self.next_noise_f32() * self.noise_amp;
                 }
+                // Gentle HF ionospheric QSB envelope (~0.11 Hz triangle wave in [0.72, 1.0])
+                self.qsb_ctr = self.qsb_ctr.wrapping_add(1);
+                let phase = ((self.qsb_ctr >> 11) & 0x3ff) as i32;
+                let tri = if phase < 512 { phase } else { 1024 - phase };
+                let qsb = 0.72 + 0.28 * ((tri as f32) / 512.0);
+
                 // Fixed-frequency CW beacons (only synthesize those within ±12 kHz of VFO)
                 for beacon in &mut self.beacons {
-                    let df = (beacon.rf_hz as i64) - vfo;
+                    let df = i64::from(beacon.rf_hz) - vfo;
                     if (-12_000..=12_000).contains(&df) {
                         let if_hz = base_if - (df as f32);
-                        acc += beacon.sample_if(if_hz);
+                        acc += beacon.sample_if(if_hz) * qsb;
                     }
                 }
                 // Fixed-frequency SSB voice-cadence stations
                 for st in &mut self.ssb_stations {
-                    let df = (st.rf_hz as i64) - vfo;
+                    let df = i64::from(st.rf_hz) - vfo;
                     if (-12_000..=12_000).contains(&df) {
                         let carrier_if_hz = base_if - (df as f32);
-                        acc += st.sample_if(carrier_if_hz);
+                        acc += st.sample_if(carrier_if_hz) * qsb;
                     }
                 }
+                // Multi-tone 8-FSK FT8 sub-bands (3.573 / 7.074 / 10.136 / 14.074 / 21.074 / 28.074)
+                acc += self.ft8_subband.sample_if(vfo, base_if);
                 // Steady QRM heterodyne carrier at 14,201.2 kHz (1.2 kHz inside 14.200 USB)
                 let qrm_df = 14_201_200i64 - vfo;
                 if (-12_000..=12_000).contains(&qrm_df) {
@@ -1418,6 +2130,262 @@ mod tests {
         assert_eq!(
             out_streamed, out_single,
             "streamed 128-sample blocks must match a single contiguous push bit-for-bit"
+        );
+    }
+
+    #[test]
+    fn rx_iq_complex_mixer_places_rf_tone_with_inversion_and_drives_scope_fft() {
+        let mut eng = DspAudioEngine::new();
+        eng.set_enabled(true);
+        eng.set_scene(AudioScene::Off, 0, false, false);
+        // 48 kHz I/Q centered at 14.030 MHz; inject complex tone at +3,000 Hz -> RF = 14.033 MHz
+        eng.set_rx_iq_config(14_030_000, 48_000, false);
+        let mut iq = alloc::vec![0.0f32; 2_048 * 2];
+        for n in 0..2_048usize {
+            let (s, c) = sin_cos_f64(TAU * 3_000.0 * (n as f64) / 48_000.0);
+            iq[n * 2] = (c as f32) * 0.6;
+            iq[n * 2 + 1] = (s as f32) * 0.6;
+        }
+        assert_eq!(eng.push_rx_iq_interleaved_f32(&iq), 2_048);
+
+        // Verify live 64-bin FFT scope sees a strong peak at 14.033 MHz vs noise floor at 14.020 MHz
+        let spec = eng
+            .iq_scope_spectrum()
+            .expect("active I/Q stream must produce RF scope spectrum");
+        let peak_adc = spec.sample_adc(14_033_000);
+        let floor_adc = spec.sample_adc(14_020_000);
+        assert!(
+            peak_adc > floor_adc.saturating_add(60),
+            "expected strong FFT scope peak at 14.033 MHz (peak={peak_adc}, floor={floor_adc})"
+        );
+
+        // Tune VFO to 14.032 MHz USB (K_LO=+1500 -> base_if=25,500 Hz; RF 14.033 MHz = +1 kHz -> IF 24,500 Hz)
+        eng.set_radio_params(RadioAudioParams {
+            vfo_hz: 14_032_000,
+            rx_mode: 0,
+            rx_if_shift_hz: Some(1_500),
+            ..RadioAudioParams::default()
+        });
+        let mut if_buf = alloc::vec![0.0f32; 2_048];
+        for _ in 0..128 {
+            let _ = eng.synth_rx_if_sample();
+        }
+        for s in &mut if_buf {
+            *s = eng.synth_rx_if_sample();
+        }
+        let want = dft_mag(&if_buf, 24_500.0, 96_000.0);
+        let image = dft_mag(&if_buf, 26_500.0, 96_000.0);
+        assert!(want > 0.12, "expected strong 24.5 kHz IF tone, got {want}");
+        assert!(
+            want / image.max(1e-9) > 50.0,
+            "expected >50x complex image rejection (want={want}, image={image})"
+        );
+    }
+
+    #[test]
+    fn rx_iq_12khz_kiwisdr_resampling_lands_on_target_if() {
+        let mut eng = DspAudioEngine::new();
+        eng.set_enabled(true);
+        eng.set_scene(AudioScene::Off, 0, false, false);
+        // 12 kHz KiwiSDR I/Q centered at 7.030 MHz with +1,500 Hz CW carrier -> RF = 7.0315 MHz
+        eng.set_rx_iq_config(7_030_000, 12_000, false);
+        let mut iq = alloc::vec![0.0f32; 1_024 * 2];
+        for n in 0..1_024usize {
+            let (s, c) = sin_cos_f64(TAU * 1_500.0 * (n as f64) / 12_000.0);
+            iq[n * 2] = (c as f32) * 0.6;
+            iq[n * 2 + 1] = (s as f32) * 0.6;
+        }
+        assert_eq!(eng.push_rx_iq_interleaved_f32(&iq), 1_024);
+
+        // Tune VFO directly to 7.0315 MHz CW-U (K_LO=0 -> lands right at 24,000 Hz)
+        eng.set_radio_params(RadioAudioParams {
+            vfo_hz: 7_031_500,
+            rx_mode: 7,
+            rx_if_shift_hz: Some(700),
+            cw_pitch_hz: 700,
+            ..RadioAudioParams::default()
+        });
+        let mut if_buf = alloc::vec![0.0f32; 2_048];
+        for _ in 0..256 {
+            let _ = eng.synth_rx_if_sample();
+        }
+        for s in &mut if_buf {
+            *s = eng.synth_rx_if_sample();
+        }
+        let mag_24k = dft_mag(&if_buf, 24_000.0, 96_000.0);
+        assert!(
+            mag_24k > 0.08,
+            "expected strong 24 kHz IF carrier from 12 kHz I/Q, got {mag_24k}"
+        );
+    }
+
+    #[test]
+    fn ft8_subband_synthesizes_energy_on_14074_usb() {
+        let mut eng = DspAudioEngine::new();
+        eng.set_enabled(true);
+        eng.set_scene(AudioScene::HfBand, 0, false, false);
+        eng.set_radio_params(RadioAudioParams {
+            vfo_hz: 14_074_000,
+            rx_mode: 0,
+            rx_if_shift_hz: Some(1_500),
+            ..RadioAudioParams::default()
+        });
+        let mut if_buf = alloc::vec![0.0f32; 2_048];
+        for _ in 0..640 {
+            let _ = eng.synth_rx_if_sample();
+        }
+        for s in &mut if_buf {
+            *s = eng.synth_rx_if_sample();
+        }
+        // 1,140 Hz USB FT8 station sits near 25,500 - 1,140 = 24,360 Hz (8-FSK within ±50 Hz)
+        let mut peak = 0.0f64;
+        for f in (24_300..=24_420).step_by(5) {
+            peak = peak.max(dft_mag(&if_buf, f64::from(f), 96_000.0));
+        }
+        assert!(
+            peak > 0.015,
+            "expected active FT8 tone energy near 24.36 kHz, got {peak}"
+        );
+
+        // Advance past the 7-symbol Costas header (>1.12 s = 107,520 samples) to cover payload hashing
+        for _ in 0..120_000 {
+            let _ = eng.synth_rx_if_sample();
+        }
+    }
+
+    #[test]
+    fn rx_iq_wide_96khz_stream_tunes_30khz_below_center_and_aligns_dc_scope_bin() {
+        let mut eng = DspAudioEngine::new();
+        eng.set_enabled(true);
+        eng.set_scene(AudioScene::Off, 0, false, false);
+        // 96 kHz I/Q centered at 14.030 MHz with a carrier at -30,000 Hz -> RF = 14.000 MHz
+        eng.set_rx_iq_config(14_030_000, 96_000, false);
+        let mut iq = alloc::vec![0.0f32; 4_096 * 2];
+        for n in 0..4_096usize {
+            let (s, c) = sin_cos_f64(TAU * (-30_000.0) * (n as f64) / 96_000.0);
+            iq[n * 2] = (c as f32) * 0.6;
+            iq[n * 2 + 1] = (s as f32) * 0.6;
+        }
+        assert_eq!(eng.push_rx_iq_interleaved_f32(&iq), 4_096);
+
+        // Tune VFO to 13.999 MHz USB (RF 14.000 MHz = +1 kHz -> IF 24,500 Hz)
+        eng.set_radio_params(RadioAudioParams {
+            vfo_hz: 13_999_000,
+            rx_mode: 0,
+            rx_if_shift_hz: Some(1_500),
+            ..RadioAudioParams::default()
+        });
+        let mut if_buf = alloc::vec![0.0f32; 2_048];
+        for _ in 0..256 {
+            let _ = eng.synth_rx_if_sample();
+        }
+        for s in &mut if_buf {
+            *s = eng.synth_rx_if_sample();
+        }
+        let want = dft_mag(&if_buf, 24_500.0, 96_000.0);
+        let image = dft_mag(&if_buf, 26_500.0, 96_000.0);
+        assert!(
+            want > 0.10,
+            "expected strong 24.5 kHz IF tone at -30 kHz offset in 96 kHz I/Q, got {want}"
+        );
+        assert!(
+            want / image.max(1e-9) > 50.0,
+            "expected >50x image rejection at -30 kHz offset (want={want}, image={image})"
+        );
+
+        // Verify RfScopeSpectrum maps DC (center_hz) to exact bin 32
+        let mut bins = [24u8; 64];
+        bins[32] = 220;
+        let spec = RfScopeSpectrum {
+            center_hz: 14_030_000,
+            span_hz: 48_000,
+            bins,
+        };
+        assert_eq!(spec.sample_adc(14_030_000), 220);
+        assert_eq!(spec.sample_adc(14_030_000 + 750), 24);
+    }
+
+    #[test]
+    fn rx_iq_192khz_channelizes_before_decimation_and_rejects_96khz_alias() {
+        let measure_tone_at_192k = |tone_offset_hz: f64| -> f64 {
+            let mut eng = DspAudioEngine::new();
+            eng.set_enabled(true);
+            eng.set_scene(AudioScene::Off, 0, false, false);
+            eng.set_rx_iq_config(14_030_000, 192_000, false);
+            let mut iq = alloc::vec![0.0f32; 8_192 * 2];
+            for n in 0..8_192usize {
+                let (s, c) = sin_cos_f64(TAU * tone_offset_hz * (n as f64) / 192_000.0);
+                iq[n * 2] = (c as f32) * 0.6;
+                iq[n * 2 + 1] = (s as f32) * 0.6;
+            }
+            assert_eq!(eng.push_rx_iq_interleaved_f32(&iq), 8_192);
+            // Tune VFO to 13.993 MHz USB: -36 kHz (13.994 MHz) -> +1 kHz -> 24.5 kHz IF;
+            // +60 kHz (14.090 MHz) is 97 kHz above VFO and must be rejected before 2:1 decimation!
+            eng.set_radio_params(RadioAudioParams {
+                vfo_hz: 13_993_000,
+                rx_mode: 0,
+                rx_if_shift_hz: Some(1_500),
+                ..RadioAudioParams::default()
+            });
+            let mut if_buf = alloc::vec![0.0f32; 2_048];
+            for _ in 0..512 {
+                let _ = eng.synth_rx_if_sample();
+            }
+            for s in &mut if_buf {
+                *s = eng.synth_rx_if_sample();
+            }
+            dft_mag(&if_buf, 24_500.0, 96_000.0)
+        };
+
+        let desired = measure_tone_at_192k(-36_000.0);
+        let alias = measure_tone_at_192k(60_000.0);
+        assert!(
+            desired > 0.10,
+            "expected strong desired -36 kHz tone at 24.5 kHz IF, got {desired}"
+        );
+        assert!(
+            desired / alias.max(1e-9) > 50.0,
+            "expected >50x rejection of +60 kHz alias before 2:1 decimation (desired={desired}, alias={alias})"
+        );
+
+        // Reconfiguring an existing I/Q engine from 48 kHz -> 96 kHz at the same VFO offset
+        // must recompute tune_osc's phase increment cleanly.
+        let mut reconf = DspAudioEngine::new();
+        reconf.set_enabled(true);
+        reconf.set_scene(AudioScene::Off, 0, false, false);
+        reconf.set_radio_params(RadioAudioParams {
+            vfo_hz: 14_032_000,
+            rx_mode: 0,
+            rx_if_shift_hz: Some(1_500),
+            ..RadioAudioParams::default()
+        });
+        reconf.set_rx_iq_config(14_030_000, 48_000, false);
+        let dummy = alloc::vec![0.0f32; 256];
+        reconf.push_rx_iq_interleaved_f32(&dummy);
+        for _ in 0..64 {
+            let _ = reconf.synth_rx_if_sample();
+        }
+        reconf.clear_rx_iq();
+        reconf.set_rx_iq_config(14_030_000, 96_000, false);
+        let mut iq96 = alloc::vec![0.0f32; 4_096 * 2];
+        for n in 0..4_096usize {
+            let (s, c) = sin_cos_f64(TAU * 3_000.0 * (n as f64) / 96_000.0);
+            iq96[n * 2] = (c as f32) * 0.6;
+            iq96[n * 2 + 1] = (s as f32) * 0.6;
+        }
+        assert_eq!(reconf.push_rx_iq_interleaved_f32(&iq96), 4_096);
+        let mut out96 = alloc::vec![0.0f32; 2_048];
+        for _ in 0..256 {
+            let _ = reconf.synth_rx_if_sample();
+        }
+        for s in &mut out96 {
+            *s = reconf.synth_rx_if_sample();
+        }
+        let want96 = dft_mag(&out96, 24_500.0, 96_000.0);
+        let wrong96 = dft_mag(&out96, 26_500.0, 96_000.0);
+        assert!(
+            want96 > 0.10 && want96 / wrong96.max(1e-9) > 50.0,
+            "reconfigured 48k->96k I/Q must land at 24.5 kHz (want={want96}, wrong={wrong96})"
         );
     }
 }
