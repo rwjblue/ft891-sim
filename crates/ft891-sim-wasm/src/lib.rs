@@ -23,6 +23,7 @@ use ft891_sim_core::c674x::{
 use ft891_sim_core::dsp_audio::{AudioScene, DspAudioEngine};
 use ft891_sim_core::dsp_board::{DSP_L2_SIZE, DspBoard};
 use ft891_sim_core::fram::FRAM_SIZE;
+use ft891_sim_core::snapshot::{SNAPSHOT_MAX_BYTES, SNAPSHOT_SCHEMA_VERSION};
 
 use jit_bridge::{WasmAotHook, aot_invalidate_if_armed};
 
@@ -46,11 +47,11 @@ mod wasm_alloc {
     use core::cell::{Cell, UnsafeCell};
 
     const PAGE_SIZE: usize = 65_536;
-    /// 9 MiB static `.bss` bump slab: covers both `Board` slots (~1.8 MiB) plus the
-    /// shared `DspBoard` (~4.2 MiB with 96-entry `SPLOOP` cache) without ever triggering
-    /// `memory.grow()`, so JS views captured immediately after `WebAssembly.instantiate()`
-    /// never detach.
-    const ARENA_SIZE: usize = 9 * 1024 * 1024;
+    /// 10 MiB static `.bss` bump slab: covers both `Board` slots (~1.8 MiB), the
+    /// shared `DspBoard` (~4.2 MiB with 96-entry `SPLOOP` cache), and the reusable
+    /// 512 KiB snapshot staging buffer without ever triggering `memory.grow()`, so JS
+    /// views captured immediately after `WebAssembly.instantiate()` never detach.
+    const ARENA_SIZE: usize = 10 * 1024 * 1024;
 
     #[repr(align(16))]
     struct StaticArena([u8; ARENA_SIZE]);
@@ -160,6 +161,7 @@ struct WasmRuntime {
     boards: [Option<Box<Board>>; WASM_NUM_SLOTS],
     detached_dsp: Option<Box<DspBoard>>,
     dsp_dat_buf: [u8; DSP_L2_SIZE],
+    snapshot_buf: Option<Box<[u8; SNAPSHOT_MAX_BYTES]>>,
     audio_tx_buf: [f32; WASM_AUDIO_BUF_CAP],
     audio_in_buf: [f32; WASM_AUDIO_BUF_CAP],
 }
@@ -171,9 +173,22 @@ impl WasmRuntime {
             boards: [None, None],
             detached_dsp: None,
             dsp_dat_buf: [0; DSP_L2_SIZE],
+            snapshot_buf: None,
             audio_tx_buf: [0.0; WASM_AUDIO_BUF_CAP],
             audio_in_buf: [0.0; WASM_AUDIO_BUF_CAP],
         }
+    }
+
+    fn snapshot_buf_mut(&mut self) -> &mut [u8; SNAPSHOT_MAX_BYTES] {
+        self.snapshot_buf
+            .get_or_insert_with(|| {
+                let v: Box<[u8]> = alloc::vec![0u8; SNAPSHOT_MAX_BYTES].into_boxed_slice();
+                match v.try_into() {
+                    Ok(arr) => arr,
+                    Err(_) => unreachable!("vec length matches SNAPSHOT_MAX_BYTES"),
+                }
+            })
+            .as_mut()
     }
 
     fn slot_board_mut(&mut self, slot: u32) -> Option<&mut Board> {
@@ -1172,6 +1187,76 @@ pub extern "C" fn wasm_audio_get_stat(slot: u32, field_id: u32) -> u32 {
     }
 }
 
+/// Returns the binary snapshot wire schema version supported by this WASM build.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_snapshot_schema_version() -> u32 {
+    SNAPSHOT_SCHEMA_VERSION
+}
+
+/// Returns the byte capacity of the reusable snapshot staging buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_snapshot_buf_cap() -> u32 {
+    SNAPSHOT_MAX_BYTES as u32
+}
+
+/// Returns a pointer to the reusable 512 KiB snapshot staging buffer in linear memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_snapshot_buf_ptr() -> *mut u8 {
+    // SAFETY: single-threaded WASM runtime.
+    unsafe { runtime_mut().snapshot_buf_mut().as_mut_ptr() }
+}
+
+/// Exports `slot`'s complete mutable board (and attached DSP) state into the snapshot
+/// staging buffer, returning the byte length (`> 0`) on success or `< 0` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_snapshot_export(slot: u32) -> i32 {
+    let idx = slot as usize;
+    if idx >= WASM_NUM_SLOTS {
+        return -1;
+    }
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    // Ensure buffer is allocated before borrowing `rt.boards[idx]` and `rt.snapshot_buf` disjointly.
+    let _ = rt.snapshot_buf_mut();
+    let Some(board) = rt.boards[idx].as_deref() else {
+        return -2;
+    };
+    let Some(buf) = rt.snapshot_buf.as_deref_mut() else {
+        return -3;
+    };
+    match board.export_snapshot_into(&mut buf[..]) {
+        Ok(len) => i32::try_from(len).unwrap_or(-4),
+        Err(_) => -5,
+    }
+}
+
+/// Restores `slot`'s mutable board (and attached DSP) state from `len` bytes staged at
+/// [`wasm_snapshot_buf_ptr`], invalidating any armed AOT state. Returns `1` on success, `0` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_snapshot_import(slot: u32, len: u32) -> i32 {
+    let idx = slot as usize;
+    let len_usize = len as usize;
+    if idx >= WASM_NUM_SLOTS || len_usize == 0 || len_usize > SNAPSHOT_MAX_BYTES {
+        return 0;
+    }
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    let _ = rt.snapshot_buf_mut();
+    let Some(board) = rt.boards[idx].as_deref_mut() else {
+        return 0;
+    };
+    let Some(buf) = rt.snapshot_buf.as_deref() else {
+        return 0;
+    };
+    if board.import_snapshot(&buf[..len_usize]).is_err() {
+        return 0;
+    }
+    if let Some(dsp) = board.dsp.as_deref_mut() {
+        aot_invalidate_if_armed(&mut dsp.cpu);
+    }
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1279,5 +1364,48 @@ mod tests {
         wasm_audio_enable(0);
         assert_eq!(wasm_audio_get_stat(0, 9), 0);
         assert_eq!(wasm_audio_get_stat(0, 1), 0);
+    }
+
+    #[test]
+    fn wasm_snapshot_exports_roundtrip_dual_and_tri_mcu() {
+        let _guard = RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(wasm_snapshot_schema_version(), SNAPSHOT_SCHEMA_VERSION);
+        assert_eq!(wasm_snapshot_buf_cap(), SNAPSHOT_MAX_BYTES as u32);
+
+        wasm_init(0);
+        wasm_init(1);
+        assert_eq!(wasm_load_dsp_bin(1, 16, 0x1180_0400), 1);
+        let cpu_before = wasm_cpu_ptr();
+        let l2_before = wasm_dsp_l2_ptr();
+
+        let len0 = wasm_snapshot_export(0);
+        assert!(len0 > 24, "dual-mcu snapshot export failed: {len0}");
+        let buf_ptr = wasm_snapshot_buf_ptr();
+        assert!(!buf_ptr.is_null());
+        // SAFETY: `len0` bytes were just written into `snapshot_buf`.
+        let snap0 = unsafe { core::slice::from_raw_parts(buf_ptr, len0 as usize).to_vec() };
+
+        let len1 = wasm_snapshot_export(1);
+        assert!(
+            len1 > len0,
+            "tri-mcu snapshot should include DSP state: {len1} <= {len0}"
+        );
+
+        // Cross-mode import (Tri-MCU snapshot into dual-MCU slot 0) must fail closed.
+        assert_eq!(wasm_snapshot_import(0, len1 as u32), 0);
+
+        // Matching import succeeds and keeps shared DSP pointers stable.
+        assert_eq!(wasm_snapshot_import(1, len1 as u32), 1);
+        assert_eq!(wasm_cpu_ptr(), cpu_before);
+        assert_eq!(wasm_dsp_l2_ptr(), l2_before);
+
+        // SAFETY: `snap0.len()` <= `SNAPSHOT_MAX_BYTES`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(snap0.as_ptr(), buf_ptr, snap0.len());
+        }
+        assert_eq!(wasm_snapshot_import(0, snap0.len() as u32), 1);
+        wasm_detach_dsp(1);
     }
 }
