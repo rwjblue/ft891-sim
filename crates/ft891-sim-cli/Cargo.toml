@@ -1,6 +1,6 @@
 [package]
 name = "ft891-sim-cli"
-description = "Native CLI runners (h8sx-elf-run, c674x-run, and c674x-call) for the FT-891 Rust simulator"
+description = "Native CLI runners (h8sx-elf-run, c674x-run, c674x-call, and ft891-rig) for the FT-891 Rust simulator"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,9 +21,22 @@ path = "src/bin/c674x_run.rs"
 name = "c674x-call"
 path = "src/bin/c674x_call.rs"
 
+[[bin]]
+name = "ft891-rig"
+path = "src/bin/ft891_rig.rs"
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal"]
+
 [dependencies]
+cpal = { version = "0.15", optional = true }
 ft891-sim-core = { workspace = true, features = ["std", "observer"] }
 ft891-sim-jit = { workspace = true }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true

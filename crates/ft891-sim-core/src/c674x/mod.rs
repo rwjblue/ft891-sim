@@ -506,6 +506,7 @@ impl C674xCpu {
             if self.aot_active != 0 && self.cache.is_some() {
                 let can_aot = if self.loop_state.active != 0 {
                     self.loop_state.steady_ready != 0
+                        && self.loop_state.t >= i32::from(self.loop_state.dynlen)
                         && self.loop_state.final_iteration == i32::MAX
                         && self.loop_state.initially_zero == 0
                         && self.loop_state.post_body_started == 0
