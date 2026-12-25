@@ -1352,4 +1352,44 @@ fn dsp_gp0_9_tx_carrier_gate_tracks_ph2_and_board_audio_helpers() {
         0,
         "GP1[12] must also be low during TX"
     );
+
+    // Live RF scope spectrum override from DspAudioEngine I/Q FFT drives MAIN AN3
+    let mut eng = crate::dsp_audio::DspAudioEngine::new();
+    eng.set_enabled(true);
+    eng.set_rx_iq_config(14_030_000, 48_000, false);
+    let mut iq = vec![0.0f32; 512 * 2];
+    for n in 0..512u32 {
+        let phase = core::f64::consts::TAU * 6_000.0 * f64::from(n) / 48_000.0;
+        let idx = n as usize;
+        iq[idx * 2] = (phase.cos() as f32) * 0.7;
+        iq[idx * 2 + 1] = (phase.sin() as f32) * 0.7;
+    }
+    assert_eq!(eng.push_rx_iq_interleaved_f32(&iq), 512);
+    b.dsp
+        .as_deref_mut()
+        .unwrap()
+        .set_audio_handler(Some(alloc::boxed::Box::new(eng)));
+    b.sync_dsp_audio_params();
+    assert!(b.rf_scope_override.is_some());
+
+    b.main_mcu.ram[(0x00ff_2011 - RAM_BASE) as usize] = 0x00; // RX
+    b.main_mcu.ram[(0x00ff_8a57 - RAM_BASE) as usize] = 1; // scope active
+    put_be32(
+        &mut *b.main_mcu.ram,
+        (0x00ff_8a3c - RAM_BASE) as usize,
+        14_036_000,
+    );
+    b.main_bus_write8(0x00ff_ffa0, 0x23);
+    let peak_an3 = b.main_mcu.io[0x0f96];
+    put_be32(
+        &mut *b.main_mcu.ram,
+        (0x00ff_8a3c - RAM_BASE) as usize,
+        14_020_000,
+    );
+    b.main_bus_write8(0x00ff_ffa0, 0x23);
+    let floor_an3 = b.main_mcu.io[0x0f96];
+    assert!(
+        peak_an3 > floor_an3.saturating_add(60),
+        "expected I/Q FFT peak on MAIN AN3 at 14.036 MHz (peak={peak_an3}, floor={floor_an3})"
+    );
 }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Unified the virtual HF band across 24 kHz 3rd-IF audio (`DspAudioEngine`) and `MAIN`'s built-in LCD RF Scope (`MAIN AN3`) with 80m–6m CW/SSB/8-FSK FT8 sub-bands and QSB fading, added a `#![no_std]` stereo SDR I/Q complex upconverter and 64-point radix-2 FFT scope analyzer (`RfScopeSpectrum`, `Board::sync_dsp_audio_params()`), and exported `wasm_audio_set_rx_iq` / `wasm_audio_push_rx_iq` / `wasm_audio_clear_rx_iq` in `ft891-sim-wasm` ([#17](https://github.com/rwjblue/ft891-sim/pull/17)).
 - Added freestanding `#![no_std]` `ft891_sim_core::dsp_audio` 96 kHz ↔ 48 kHz audio engine with a virtual HF 24 kHz 3rd-IF band synthesizer (`HfBand`, `CwPileup`, `TestBench`), broadband QRN impulses, 4+4 IIR all-pass Hilbert SSB voice modulator, coherent TX IF monitor demodulator, `GP0[9]` TX carrier gate (`PH2`) wiring in `Board`, and `wasm_audio_*` streaming exports in `ft891-sim-wasm` ([#15](https://github.com/rwjblue/ft891-sim/pull/15)).
 
 ### Changed
