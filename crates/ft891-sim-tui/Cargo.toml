@@ -1,0 +1,22 @@
+[package]
+name = "ft891-sim-tui"
+description = "Interactive pixel-LCD terminal simulator (ft891-tui) for the Yaesu FT-891"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "ft891-tui"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = "0.29"
+ft891-sim-core = { workspace = true }
+ft891-sim-session = { workspace = true }
+
+[lints]
+workspace = true

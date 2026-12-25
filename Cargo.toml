@@ -8,6 +8,7 @@ members = [
     "crates/ft891-sim-napi",
     "crates/ft891-sim-wasm",
     "crates/ft891-sim-cli",
+    "crates/ft891-sim-tui",
 ]
 
 [workspace.package]
