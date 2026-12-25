@@ -324,6 +324,7 @@ mod native_impl {
             // 1. Steady-state SPLOOP dispatch
             if cpu.loop_state.active != 0 {
                 let can_steady = cpu.loop_state.steady_ready != 0
+                    && cpu.loop_state.ph == 0
                     && cpu.loop_state.t >= i32::from(cpu.loop_state.dynlen)
                     && cpu.loop_state.final_iteration == i32::MAX
                     && cpu.loop_state.initially_zero == 0

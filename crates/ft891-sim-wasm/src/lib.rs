@@ -46,10 +46,11 @@ mod wasm_alloc {
     use core::cell::{Cell, UnsafeCell};
 
     const PAGE_SIZE: usize = 65_536;
-    /// 5 MiB static `.bss` bump slab: covers both `Board` slots (~1.8 MiB) plus the
-    /// shared `DspBoard` (~1.5 MiB) without ever triggering `memory.grow()`, so JS
-    /// views captured immediately after `WebAssembly.instantiate()` never detach.
-    const ARENA_SIZE: usize = 5 * 1024 * 1024;
+    /// 9 MiB static `.bss` bump slab: covers both `Board` slots (~1.8 MiB) plus the
+    /// shared `DspBoard` (~4.2 MiB with 96-entry `SPLOOP` cache) without ever triggering
+    /// `memory.grow()`, so JS views captured immediately after `WebAssembly.instantiate()`
+    /// never detach.
+    const ARENA_SIZE: usize = 9 * 1024 * 1024;
 
     #[repr(align(16))]
     struct StaticArena([u8; ARENA_SIZE]);
@@ -1186,7 +1187,7 @@ mod tests {
         let board_sz = wasm_board_sizeof();
         let dsp_sz = wasm_dsp_board_sizeof();
         assert!(board_sz < 1_100_000, "board_sz={board_sz}");
-        assert!(dsp_sz > 500_000 && dsp_sz < 1_750_000, "dsp_sz={dsp_sz}");
+        assert!(dsp_sz > 500_000 && dsp_sz < 4_500_000, "dsp_sz={dsp_sz}");
 
         assert_eq!(wasm_offset(0), 0); // gpr
         assert_eq!(wasm_offset(1), 256); // ctrl

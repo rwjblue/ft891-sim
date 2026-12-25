@@ -214,10 +214,10 @@ pub const LOOP_COLD_CAP: usize = 64;
 
 /// Maximum cached `SPLOOP` templates in [`C674xPktCache`].
 #[cfg(feature = "wasm-slim")]
-pub const SPLOOP_CACHE_CAP: usize = 16;
+pub const SPLOOP_CACHE_CAP: usize = 96;
 /// Maximum cached `SPLOOP` templates in [`C674xPktCache`].
 #[cfg(not(feature = "wasm-slim"))]
-pub const SPLOOP_CACHE_CAP: usize = 32;
+pub const SPLOOP_CACHE_CAP: usize = 192;
 
 /// Number of halfword entries covering 256 KiB of L2 RAM.
 pub const L2_HW_COUNT: usize = 131_072;
