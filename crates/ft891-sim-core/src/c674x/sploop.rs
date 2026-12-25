@@ -358,6 +358,7 @@ pub(crate) fn step_loop_cycle_slow<B: C674xBus + ?Sized>(
     bus: &mut B,
     e1_reg: &mut [u8; 32],
     e1_val: &mut [u32; 32],
+    e1_port: &mut [u16; 32],
     e1_n: &mut usize,
 ) {
     let t = cpu.loop_state.t;
@@ -468,6 +469,7 @@ pub(crate) fn step_loop_cycle_slow<B: C674xBus + ?Sized>(
             ColdPoolSource::LoopTpl,
             e1_reg,
             e1_val,
+            e1_port,
             e1_n,
         );
         if cpu.status != C674xStatus::Ok as u8 {
@@ -486,6 +488,7 @@ pub(crate) fn step_loop_cycle_slow<B: C674xBus + ?Sized>(
                     usize::from(cp.count),
                     e1_reg,
                     e1_val,
+                    e1_port,
                     e1_n,
                 );
                 if cpu.status != C674xStatus::Ok as u8 {
@@ -499,9 +502,12 @@ pub(crate) fn step_loop_cycle_slow<B: C674xBus + ?Sized>(
         } else {
             if *e1_n > 0 {
                 for k in 0..*e1_n {
-                    schedule_gpr_write(cpu, 1, e1_reg[k], e1_val[k]);
+                    schedule_gpr_write(cpu, 1, e1_reg[k], e1_val[k], e1_port[k]);
                 }
                 *e1_n = 0;
+                if cpu.status != C674xStatus::Ok as u8 {
+                    return;
+                }
             }
             for insn in &post_pkt.insns[..usize::from(post_pkt.count)] {
                 if (insn.flags & IF_SPMASK) == 0 {
@@ -526,6 +532,7 @@ pub(crate) fn finish_loop_cycle_tail(
     cpu: &mut C674xCpu,
     e1_reg: &[u8; 32],
     e1_val: &[u32; 32],
+    e1_port: &[u16; 32],
     e1_n: usize,
 ) {
     let t = cpu.loop_state.t;
@@ -537,13 +544,13 @@ pub(crate) fn finish_loop_cycle_tail(
             let ii = i32::from(cpu.loop_state.ii);
             let dynlen = i32::from(cpu.loop_state.dynlen);
             if cpu.loop_state.kind == 3 {
-                // SPLOOPW
+                // SPLOOPW (SPRUFE8B): no hardware epilog; when the condition is false
+                // at an iteration-interval boundary, the loop buffer terminates
+                // immediately and resumes at post_body_pc on the next cycle.
                 if !eval_pred(cpu, cpu.loop_state.pred_reg, cpu.loop_state.pred_inv, None) {
-                    let fi = t / ii;
-                    let de = fi * ii + dynlen - 1;
-                    cpu.loop_state.final_iteration = fi;
-                    cpu.loop_state.drain_end = if de > t { de } else { t };
-                    cpu.loop_state.first_post_body_cycle = t + 1 + cpu.loop_state.fetch_delay;
+                    cpu.loop_state.final_iteration = t / ii;
+                    cpu.loop_state.drain_end = t;
+                    cpu.loop_state.first_post_body_cycle = t + 1;
                 }
             } else if cpu.loop_state.kind == 1 || (cpu.loop_state.kind == 2 && t >= 3) {
                 if cpu.loop_state.kind == 2 && t < 3 + ii {
@@ -565,7 +572,10 @@ pub(crate) fn finish_loop_cycle_tail(
     }
 
     if e1_n > 0 {
-        commit_e1_writes(cpu, e1_reg, e1_val, e1_n);
+        commit_e1_writes(cpu, e1_reg, e1_val, e1_port, e1_n);
+        if cpu.status != C674xStatus::Ok as u8 {
+            return;
+        }
     }
 
     cpu.loop_state.ph = next_ph;
@@ -588,6 +598,7 @@ pub(crate) fn step_loop_cycle<B: C674xBus + ?Sized>(cpu: &mut C674xCpu, bus: &mu
     let dynlen = i32::from(cpu.loop_state.dynlen);
     let mut e1_reg = [0u8; 32];
     let mut e1_val = [0u32; 32];
+    let mut e1_port = [0u16; 32];
     let mut e1_n = 0usize;
 
     if cpu.loop_state.steady_ready != 0
@@ -606,6 +617,7 @@ pub(crate) fn step_loop_cycle<B: C674xBus + ?Sized>(cpu: &mut C674xCpu, bus: &mu
                 cnt,
                 &mut e1_reg,
                 &mut e1_val,
+                &mut e1_port,
                 &mut e1_n,
             );
             if cpu.status != C674xStatus::Ok as u8 {
@@ -613,11 +625,11 @@ pub(crate) fn step_loop_cycle<B: C674xBus + ?Sized>(cpu: &mut C674xCpu, bus: &mu
             }
         }
     } else {
-        step_loop_cycle_slow(cpu, bus, &mut e1_reg, &mut e1_val, &mut e1_n);
+        step_loop_cycle_slow(cpu, bus, &mut e1_reg, &mut e1_val, &mut e1_port, &mut e1_n);
         if cpu.status != C674xStatus::Ok as u8 {
             return;
         }
     }
 
-    finish_loop_cycle_tail(cpu, &e1_reg, &e1_val, e1_n);
+    finish_loop_cycle_tail(cpu, &e1_reg, &e1_val, &e1_port, e1_n);
 }

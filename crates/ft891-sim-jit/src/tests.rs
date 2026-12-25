@@ -842,7 +842,8 @@ fn test_jit_dp_latency_into_superblock() {
     put_u32(&mut l2, pc, enc_mvk_s(1, 6, 0, false));
     pc += 4;
     for _ in 0..6 {
-        put_u32(&mut l2, pc, enc_add_l_ri(1, 6, 6, 0, 0, false));
+        // Use .S1 so the 6-cycle filler does not collide with ADDDP.L1's .L1 writeback on E6/E7.
+        put_u32(&mut l2, pc, (6 << 23) | (6 << 18) | (1 << 13) | 0x01a0);
         pc += 4;
     }
     // ADD.L1 A5, A6, A7 -> 0x400e_0000 + 7 = 0x400e_0007
@@ -1127,4 +1128,139 @@ fn test_jit_mmio_read_reloads_run_limit() {
     assert_eq!(jit_cpu.cycle, ref_cpu.cycle);
     assert_eq!(jit_cpu.pc, ref_cpu.pc);
     assert!(jit_cpu.cycle < 10);
+}
+
+const fn enc_intsp_l(src2: u32, dst: u32, side: u32, p: bool) -> u32 {
+    ((dst & 31) << 23) | ((src2 & 31) << 18) | 0x0958 | ((side & 1) << 1) | if p { 1 } else { 0 }
+}
+
+const fn enc_mpysp_m(src1: u32, src2: u32, dst: u32, side: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | ((src1 & 31) << 13)
+        | 0x0e00
+        | ((side & 1) << 1)
+        | if p { 1 } else { 0 }
+}
+
+const fn enc_add_s_imm(scst5: i32, src2: u32, dst: u32, side: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | (((scst5 as u32) & 31) << 13)
+        | 0x01a0
+        | ((side & 1) << 1)
+        | if p { 1 } else { 0 }
+}
+
+const fn enc_add_d_imm(ucst5: u32, src2: u32, dst: u32, side: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | ((ucst5 & 31) << 13)
+        | 0x0940
+        | ((side & 1) << 1)
+        | if p { 1 } else { 0 }
+}
+
+/// 11. Functional-unit write-port & WAW structural hazards match between interpreter and JIT.
+#[test]
+fn test_jit_write_port_hazards() {
+    if !jit_supported() {
+        return;
+    }
+
+    // 1) INTSP.L2 at i+0 + ADD.L2 at i+3 -> FaultPipeline in both interpreter and JIT
+    {
+        let mut l2 = vec![0u8; L2_SIZE];
+        let mut pc = 0u32;
+        put_u32(&mut l2, pc, enc_mvk_s(42, 4, 1, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mvk_s(10, 6, 1, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_intsp_l(4, 5, 1, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(2, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_add_l_ri(1, 6, 7, 1, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(5, false));
+        let res = run_and_compare_cpu(&l2, L2_BASE, 20);
+        assert_eq!(res.cpu.status_enum(), C674xStatus::FaultPipeline);
+    }
+
+    // 2) MPYSP.M1 at i+0 + MPY.M1 at i+2 -> FaultPipeline in both interpreter and JIT
+    {
+        let mut l2 = vec![0u8; L2_SIZE];
+        let mut pc = 0u32;
+        put_u32(&mut l2, pc, enc_mvkh_s(0x4000, 4, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mvkh_s(0x4040, 5, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mpysp_m(4, 5, 6, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(1, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mpy_m(7, 8, 9, 0, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(5, false));
+        let res = run_and_compare_cpu(&l2, L2_BASE, 20);
+        assert_eq!(res.cpu.status_enum(), C674xStatus::FaultPipeline);
+    }
+
+    // 3) LDW.D1T1 at i+0 + ADD.D1 at i+4 -> Ok in both interpreter and JIT (separate T1 port)
+    {
+        let mut l2 = vec![0u8; L2_SIZE];
+        put_u32(&mut l2, 0x1000, 0x1234_5678);
+        let mut pc = 0u32;
+        put_u32(&mut l2, pc, enc_mvk_s(0x1000, 4, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mvkh_s(0x1180, 4, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mvk_s(100, 6, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_ldw_d(4, 0, 5, 0, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(3, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_add_d_imm(7, 6, 8, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(5, false));
+        let res = run_and_compare_cpu(&l2, L2_BASE, 20);
+        assert_eq!(res.cpu.status_enum(), C674xStatus::Ok);
+        assert_eq!(res.cpu.gpr[usize::from(reg_a(5))], 0x1234_5678);
+        assert_eq!(res.cpu.gpr[usize::from(reg_a(8))], 107);
+    }
+
+    // 4) Cross-unit same-cycle WAW: INTSP.L1 -> A5 at i+0 + ADD.S1 -> A5 at i+3 -> FaultPipeline
+    {
+        let mut l2 = vec![0u8; L2_SIZE];
+        let mut pc = 0u32;
+        put_u32(&mut l2, pc, enc_mvk_s(5, 4, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_mvk_s(9, 6, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_intsp_l(4, 5, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(2, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_add_s_imm(1, 6, 5, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(5, false));
+        let res = run_and_compare_cpu(&l2, L2_BASE, 20);
+        assert_eq!(res.cpu.status_enum(), C674xStatus::FaultPipeline);
+    }
+
+    // 5) Same-packet E1 WAW: ADD.L1 -> A5 || ADD.S1 -> A5 -> FaultPipeline
+    {
+        let mut l2 = vec![0u8; L2_SIZE];
+        let mut pc = 0u32;
+        put_u32(&mut l2, pc, enc_mvk_s(10, 4, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_add_l_ri(1, 4, 5, 0, 0, true));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_add_s_imm(2, 4, 5, 0, false));
+        pc += 4;
+        put_u32(&mut l2, pc, enc_nop(5, false));
+        let res = run_and_compare_cpu(&l2, L2_BASE, 12);
+        assert_eq!(res.cpu.status_enum(), C674xStatus::FaultPipeline);
+    }
 }

@@ -392,6 +392,7 @@ pub(crate) unsafe extern "C" fn jit_rt_store_cold(
 }
 
 /// Slow path for single-precision FP ops (`ADDSP`, `SUBSP`, `MPYSP`, `MPYSP2DP`, `SPDP`, `INTSP`).
+/// Returns `1` if scheduling faulted (`FaultPipeline`), else `0`.
 pub(crate) unsafe extern "C" fn jit_rt_fp_slow_sp(
     ctx: *mut JitRunCtx,
     op_kind: u32,
@@ -399,27 +400,34 @@ pub(crate) unsafe extern "C" fn jit_rt_fp_slow_sp(
     b: u32,
     dst: u32,
     aux: u32,
-) {
+    unit_bit: u32,
+) -> u32 {
     // SAFETY: `ctx` and `ctx.cpu` are valid for the duration of the JIT call.
     let cpu = unsafe { &mut *(*ctx).cpu };
-    cpu.rt_fp_slow_sp(op_kind as u8, a, b, dst as u8, aux as u8);
+    cpu.rt_fp_slow_sp_unit(op_kind as u8, a, b, dst as u8, aux as u8, unit_bit as u8);
+    u32::from(cpu.status != C674xStatus::Ok as u8)
 }
 
 /// Slow path for `DPSP` double-to-single conversion.
+/// Returns `1` if scheduling faulted (`FaultPipeline`), else `0`.
 pub(crate) unsafe extern "C" fn jit_rt_fp_slow_dpsp(
     ctx: *mut JitRunCtx,
     raw: u64,
     dst: u32,
     aux: u32,
-) {
+) -> u32 {
     // SAFETY: `ctx` and `ctx.cpu` are valid for the duration of the JIT call.
     let cpu = unsafe { &mut *(*ctx).cpu };
     cpu.rt_fp_slow_dpsp(raw, dst as u8, aux as u8);
+    u32::from(cpu.status != C674xStatus::Ok as u8)
 }
 
-/// Records a pipeline overflow fault (`FaultPipeline`).
+/// Records a pipeline overflow or write-port/WAW hazard fault (`FaultPipeline`).
 pub(crate) unsafe extern "C" fn jit_rt_pipe_fault(ctx: *mut JitRunCtx, addr: u32) {
     // SAFETY: `ctx` and `ctx.cpu` are valid for the duration of the JIT call.
     let cpu = unsafe { &mut *(*ctx).cpu };
     cpu.set_fault(C674xStatus::FaultPipeline, addr);
+    if cpu.status == C674xStatus::FaultPipeline as u8 && cpu.fault_addr == addr {
+        cpu.fault_pc = addr;
+    }
 }

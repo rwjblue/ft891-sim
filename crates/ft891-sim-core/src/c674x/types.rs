@@ -28,7 +28,8 @@ pub enum C674xStatus {
     FaultFlashWrite = 6,
     /// Decode limit exceeded (e.g., >8 parallel instructions or missing `SPKERNEL`).
     FaultDecode = 7,
-    /// Pipeline ring, branch queue, or deferred DP buffer overflow.
+    /// Pipeline ring overflow, branch/deferred DP buffer overflow, functional-unit
+    /// write-port structural hazard, or same-cycle register write collision.
     FaultPipeline = 8,
 }
 
@@ -165,6 +166,21 @@ pub const UNIT_D2: u8 = 0x20;
 pub const UNIT_M1: u8 = 0x40;
 /// Functional unit bitmask for `.M2`.
 pub const UNIT_M2: u8 = 0x80;
+
+/// Write-port bitmask for memory load data path `T1` (`LD1` -> Register File A).
+pub const WB_PORT_LD1: u16 = 0x0100;
+/// Write-port bitmask for memory load data path `T2` (`LD2` -> Register File B).
+pub const WB_PORT_LD2: u16 = 0x0200;
+
+/// Returns the load data write-port bitmask (`WB_PORT_LD1` for File A, `WB_PORT_LD2` for File B).
+#[inline]
+pub const fn load_wb_port(dst_slot: u8) -> u16 {
+    if dst_slot < 32 {
+        WB_PORT_LD1
+    } else {
+        WB_PORT_LD2
+    }
+}
 
 /// Instruction metadata flag: memory load.
 pub const IF_LOAD: u8 = 0x01;
@@ -556,6 +572,10 @@ pub struct C674xWbSlot {
     pub count: u8,
     /// Non-zero if any entry targets a control register or uses a partial bitmask.
     pub has_slow: u8,
+    /// Bitmask of GPR write ports claimed in this retire cycle (`UNIT_*` in bits `0..=7`,
+    /// `WB_PORT_LD1`/`WB_PORT_LD2` in bits `8..=9`). Occupies the 2-byte tail padding so
+    /// `size_of::<C674xWbSlot>()` and all `wasm_offset(0..=71)` offsets are unchanged.
+    pub port_mask: u16,
 }
 
 impl Default for C674xWbSlot {
@@ -566,6 +586,7 @@ impl Default for C674xWbSlot {
             mask: [0; WB_SLOT_CAP],
             count: 0,
             has_slow: 0,
+            port_mask: 0,
         }
     }
 }

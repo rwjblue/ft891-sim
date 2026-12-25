@@ -17,7 +17,7 @@ use cranelift_module::{FuncId, Linkage, Module};
 
 use ft891_sim_core::c674x::{
     BR_QUEUE_CAP, C674xActiveLoop, C674xCpu, C674xCtrlReg, C674xInsn, C674xOp, C674xOpKind,
-    C674xWbSlot, WB_SLOT_CAP,
+    C674xWbSlot, WB_SLOT_CAP, load_wb_port,
 };
 
 use crate::discover::{ChunkRange, DiscoveredImage, DiscoveredPkt, DiscoveredSploop};
@@ -93,6 +93,7 @@ const OFF_WB_VAL: i32 = offset_of!(C674xWbSlot, val) as i32;
 const OFF_WB_MASK: i32 = offset_of!(C674xWbSlot, mask) as i32;
 const OFF_WB_COUNT: i32 = offset_of!(C674xWbSlot, count) as i32;
 const OFF_WB_HAS_SLOW: i32 = offset_of!(C674xWbSlot, has_slow) as i32;
+const OFF_WB_PORT_MASK: i32 = offset_of!(C674xWbSlot, port_mask) as i32;
 
 const OFF_CPU_LOOP: i32 = offset_of!(C674xCpu, loop_state) as i32;
 const OFF_LOOP_ACTIVE: i32 = OFF_CPU_LOOP + offset_of!(C674xActiveLoop, active) as i32;
@@ -162,6 +163,7 @@ struct E1Pending {
     dst: u8,
     val: Value,
     pred: Option<Value>,
+    port: u16,
 }
 
 /// Per-function Cranelift SSA variable allocation helper.
@@ -358,8 +360,11 @@ fn compile_hlp_wb_commit(
     fb.switch_to_block(loop_done);
     fb.seal_block(loop_done);
     let zero8 = fb.ins().iconst(I8, 0);
+    let zero16 = fb.ins().iconst(I16, 0);
     fb.ins()
         .store(MemFlags::trusted(), zero8, slot_ptr, OFF_WB_COUNT);
+    fb.ins()
+        .store(MemFlags::trusted(), zero16, slot_ptr, OFF_WB_PORT_MASK);
     let wbm16 = fb
         .ins()
         .load(I16, MemFlags::trusted(), cpu_ptr, OFF_CPU_WB_MASK);
@@ -408,7 +413,10 @@ fn compile_hlp_wb_commit(
     Ok(())
 }
 
-/// Compiles `hlp_sched_gpr(ctx, target_cyc, slot, val, cur_pc) -> i32` (new `wb_mask`).
+/// Compiles `hlp_sched_gpr(ctx, target_cyc, slot, val, cur_pc, port) -> i32`:
+/// Schedules a GPR writeback with functional-unit write-port and same-register WAW
+/// hazard detection. Returns `(fault_flag << 16) | new_wb_mask`.
+#[allow(clippy::too_many_lines)]
 fn compile_hlp_sched_gpr(
     module: &mut JITModule,
     fb_ctx: &mut FunctionBuilderContext,
@@ -417,9 +425,10 @@ fn compile_hlp_sched_gpr(
 ) -> Result<(), String> {
     let cc = module.isa().default_call_conv();
     let mut ctx = module.make_context();
-    ctx.func.signature = make_sig(cc, &[ptr_ty, I64, I32, I32, I32], &[I32]);
+    ctx.func.signature = make_sig(cc, &[ptr_ty, I64, I32, I32, I32, I32], &[I32]);
 
     let mut fb = FunctionBuilder::new(&mut ctx.func, fb_ctx);
+    let mut vars = VarAlloc::new();
     let rt_fault = module.declare_func_in_func(ids.rt_pipe_fault, fb.func);
 
     let entry = fb.create_block();
@@ -432,6 +441,7 @@ fn compile_hlp_sched_gpr(
     let slot32 = fb.block_params(entry)[2];
     let val32 = fb.block_params(entry)[3];
     let cur_pc = fb.block_params(entry)[4];
+    let port32 = fb.block_params(entry)[5];
 
     let cpu_ptr = fb
         .ins()
@@ -443,13 +453,58 @@ fn compile_hlp_sched_gpr(
 
     let cnt8 = fb.ins().load(I8, MemFlags::trusted(), s_ptr, OFF_WB_COUNT);
     let cnt32 = fb.ins().uextend(I32, cnt8);
+    let reg_base = fb.ins().iadd_imm(s_ptr, i64::from(OFF_WB_REG));
+    let is_empty = fb.ins().icmp_imm(IntCC::Equal, cnt32, 0);
+
+    let check_blk = fb.create_block();
+    let fault_blk = fb.create_block();
+    let ok_blk = fb.create_block();
+    fb.append_block_param(ok_blk, I32);
+
+    let zero32 = fb.ins().iconst(I32, 0);
+    fb.ins()
+        .brif(is_empty, ok_blk, &[zero32.into()], check_blk, &[]);
+
+    fb.switch_to_block(check_blk);
+    fb.seal_block(check_blk);
+    let pm16 = fb
+        .ins()
+        .load(I16, MemFlags::trusted(), s_ptr, OFF_WB_PORT_MASK);
+    let pm32 = fb.ins().uextend(I32, pm16);
+    let port_hit = fb.ins().band(pm32, port32);
+    let port_conflict = fb.ins().icmp_imm(IntCC::NotEqual, port_hit, 0);
     let full = fb
         .ins()
         .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, cnt32, WB_SLOT_CAP as i64);
+    let bad_fast = fb.ins().bor(port_conflict, full);
 
-    let fault_blk = fb.create_block();
-    let ok_blk = fb.create_block();
-    fb.ins().brif(full, fault_blk, &[], ok_blk, &[]);
+    let scan_hdr = fb.create_block();
+    let scan_body = fb.create_block();
+    let scan_next = fb.create_block();
+    let v_k = vars.declare(&mut fb, I32);
+    fb.def_var(v_k, zero32);
+    fb.ins().brif(bad_fast, fault_blk, &[], scan_hdr, &[]);
+
+    fb.switch_to_block(scan_hdr);
+    let k = fb.use_var(v_k);
+    let k_lt = fb.ins().icmp(IntCC::UnsignedLessThan, k, cnt32);
+    fb.ins().brif(k_lt, scan_body, &[], ok_blk, &[pm32.into()]);
+
+    fb.switch_to_block(scan_body);
+    fb.seal_block(scan_body);
+    let k_ext = fb.ins().uextend(ptr_ty, k);
+    let k_reg_addr = fb.ins().iadd(reg_base, k_ext);
+    let ex8 = fb.ins().load(I8, MemFlags::trusted(), k_reg_addr, 0);
+    let ex32 = fb.ins().uextend(I32, ex8);
+    let same_reg = fb.ins().icmp(IntCC::Equal, ex32, slot32);
+    fb.ins().brif(same_reg, fault_blk, &[], scan_next, &[]);
+
+    fb.switch_to_block(scan_next);
+    fb.seal_block(scan_next);
+    let next_k = fb.ins().iadd_imm(k, 1);
+    fb.def_var(v_k, next_k);
+    fb.ins().jump(scan_hdr, &[]);
+    fb.seal_block(scan_hdr);
 
     fb.switch_to_block(fault_blk);
     fb.seal_block(fault_blk);
@@ -458,12 +513,18 @@ fn compile_hlp_sched_gpr(
         .ins()
         .load(I16, MemFlags::trusted(), cpu_ptr, OFF_CPU_WB_MASK);
     let cur_wbm32 = fb.ins().uextend(I32, cur_wbm);
-    fb.ins().return_(&[cur_wbm32]);
+    let fault_ret = fb.ins().bor_imm(cur_wbm32, 1 << 16);
+    fb.ins().return_(&[fault_ret]);
 
     fb.switch_to_block(ok_blk);
     fb.seal_block(ok_blk);
+    let cur_pm32 = fb.block_params(ok_blk)[0];
+    let new_pm32 = fb.ins().bor(cur_pm32, port32);
+    let new_pm16 = fb.ins().ireduce(I16, new_pm32);
+    fb.ins()
+        .store(MemFlags::trusted(), new_pm16, s_ptr, OFF_WB_PORT_MASK);
+
     let cnt_ext = fb.ins().uextend(ptr_ty, cnt32);
-    let reg_base = fb.ins().iadd_imm(s_ptr, i64::from(OFF_WB_REG));
     let reg_addr = fb.ins().iadd(reg_base, cnt_ext);
     let slot8 = fb.ins().ireduce(I8, slot32);
     fb.ins().store(MemFlags::trusted(), slot8, reg_addr, 0);
@@ -777,6 +838,7 @@ impl EmitEnv {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_sched_gpr(
         &self,
         fb: &mut FunctionBuilder<'_>,
@@ -784,20 +846,36 @@ impl EmitEnv {
         slot: u8,
         val: Value,
         cur_pc: u32,
+        port: u16,
+        on_fault_exit: Block,
     ) {
         let cur_cyc = fb.use_var(self.v_cyc);
         let target_cyc = fb.ins().iadd_imm(cur_cyc, delta);
         let slot_v = fb.ins().iconst(I32, i64::from(slot));
         let pc_v = fb.ins().iconst(I32, i64::from(cur_pc));
+        let port_v = fb.ins().iconst(I32, i64::from(port));
         let call = fb.ins().call(
             self.refs.hlp_sched_gpr,
-            &[self.ctx_ptr, target_cyc, slot_v, val, pc_v],
+            &[self.ctx_ptr, target_cyc, slot_v, val, pc_v, port_v],
         );
-        let new_wbm = fb.inst_results(call)[0];
+        let packed = fb.inst_results(call)[0];
+        let new_wbm = fb.ins().band_imm(packed, 0xffff);
         fb.def_var(self.v_wbm, new_wbm);
+        let fault_flag = fb.ins().ushr_imm(packed, 16);
+        let is_fault = fb.ins().icmp_imm(IntCC::NotEqual, fault_flag, 0);
+        let cont_blk = fb.create_block();
+        fb.ins().brif(is_fault, on_fault_exit, &[], cont_blk, &[]);
+        fb.switch_to_block(cont_blk);
+        fb.seal_block(cont_blk);
     }
 
-    fn emit_flush_e1_to_ring(&self, fb: &mut FunctionBuilder<'_>, e1: &[E1Pending], cur_pc: u32) {
+    fn emit_flush_e1_to_ring(
+        &self,
+        fb: &mut FunctionBuilder<'_>,
+        e1: &[E1Pending],
+        cur_pc: u32,
+        on_fault_exit: Block,
+    ) {
         for ent in e1 {
             if let Some(pred) = ent.pred {
                 let then_blk = fb.create_block();
@@ -805,20 +883,43 @@ impl EmitEnv {
                 fb.ins().brif(pred, then_blk, &[], merge_blk, &[]);
                 fb.switch_to_block(then_blk);
                 fb.seal_block(then_blk);
-                self.emit_sched_gpr(fb, 1, ent.dst, ent.val, cur_pc);
+                self.emit_sched_gpr(fb, 1, ent.dst, ent.val, cur_pc, ent.port, on_fault_exit);
                 fb.ins().jump(merge_blk, &[]);
                 fb.switch_to_block(merge_blk);
                 fb.seal_block(merge_blk);
             } else {
-                self.emit_sched_gpr(fb, 1, ent.dst, ent.val, cur_pc);
+                self.emit_sched_gpr(fb, 1, ent.dst, ent.val, cur_pc, ent.port, on_fault_exit);
             }
         }
     }
 
-    fn emit_commit_e1(&self, fb: &mut FunctionBuilder<'_>, e1: &[E1Pending], cur_pc: u32) {
+    fn emit_commit_e1(
+        &self,
+        fb: &mut FunctionBuilder<'_>,
+        e1: &[E1Pending],
+        cur_pc: u32,
+        on_fault_exit: Block,
+    ) {
         if e1.is_empty() {
             return;
         }
+        let mut possible_intra_conflict = false;
+        for i in 0..e1.len() {
+            for j in (i + 1)..e1.len() {
+                if e1[i].dst == e1[j].dst || (e1[i].port != 0 && e1[i].port == e1[j].port) {
+                    possible_intra_conflict = true;
+                    break;
+                }
+            }
+            if possible_intra_conflict {
+                break;
+            }
+        }
+        if possible_intra_conflict {
+            self.emit_flush_e1_to_ring(fb, e1, cur_pc, on_fault_exit);
+            return;
+        }
+
         let cur_cyc = fb.use_var(self.v_cyc);
         let next_cyc = fb.ins().iadd_imm(cur_cyc, 1);
         let next_slot64 = fb.ins().band_imm(next_cyc, 15);
@@ -855,7 +956,7 @@ impl EmitEnv {
 
         fb.switch_to_block(slow_blk);
         fb.seal_block(slow_blk);
-        self.emit_flush_e1_to_ring(fb, e1, cur_pc);
+        self.emit_flush_e1_to_ring(fb, e1, cur_pc, on_fault_exit);
         fb.ins().jump(done_blk, &[]);
 
         fb.switch_to_block(done_blk);
@@ -1316,7 +1417,7 @@ fn emit_ops_list(
         // 1. Cold32 / Cold16
         if op.op == C674xOpKind::Cold32 as u8 || op.op == C674xOpKind::Cold16 as u8 {
             if !e1.is_empty() {
-                env.emit_flush_e1_to_ring(fb, &e1, cur_pc);
+                env.emit_flush_e1_to_ring(fb, &e1, cur_pc, on_fault_exit);
                 e1.clear();
             }
 
@@ -1364,6 +1465,7 @@ fn emit_ops_list(
                 dst: op.dst,
                 val,
                 pred: pred_val,
+                port: u16::from(op.unit_bit),
             });
             continue;
         }
@@ -1398,6 +1500,7 @@ fn emit_ops_list(
                     dst: op.src2,
                     val: eff,
                     pred: pred_val,
+                    port: u16::from(op.unit_bit),
                 });
             }
 
@@ -1548,12 +1651,13 @@ fn emit_ops_list(
                 fb.switch_to_block(got_blk);
                 fb.seal_block(got_blk);
                 let loaded = fb.block_params(got_blk)[0];
+                let ld_port = load_wb_port(op.dst);
                 if sz == 8 {
                     let lo = fb.ins().ireduce(I32, loaded);
                     let hi64 = fb.ins().ushr_imm(loaded, 32);
                     let hi = fb.ins().ireduce(I32, hi64);
-                    env.emit_sched_gpr(fb, 5, op.dst, lo, cur_pc);
-                    env.emit_sched_gpr(fb, 5, op.dst + 1, hi, cur_pc);
+                    env.emit_sched_gpr(fb, 5, op.dst, lo, cur_pc, ld_port, on_fault_exit);
+                    env.emit_sched_gpr(fb, 5, op.dst + 1, hi, cur_pc, 0, on_fault_exit);
                 } else {
                     let final_v = if op.op == C674xOpKind::LdhImm as u8 {
                         let shifted = fb.ins().ishl_imm(loaded, 16);
@@ -1564,7 +1668,7 @@ fn emit_ops_list(
                     } else {
                         loaded
                     };
-                    env.emit_sched_gpr(fb, 5, op.dst, final_v, cur_pc);
+                    env.emit_sched_gpr(fb, 5, op.dst, final_v, cur_pc, ld_port, on_fault_exit);
                 }
                 fb.ins().jump(merge_blk, &[]);
             }
@@ -1625,7 +1729,15 @@ fn emit_ops_list(
                 }
                 _ => fb.ins().iconst(I32, 0),
             };
-            env.emit_sched_gpr(fb, lat, op.dst, prod, cur_pc);
+            env.emit_sched_gpr(
+                fb,
+                lat,
+                op.dst,
+                prod,
+                cur_pc,
+                u16::from(op.unit_bit),
+                on_fault_exit,
+            );
             fb.ins().jump(merge_blk, &[]);
             fb.switch_to_block(merge_blk);
             fb.seal_block(merge_blk);
@@ -1643,7 +1755,7 @@ fn emit_ops_list(
             fb.switch_to_block(body_blk);
             fb.seal_block(body_blk);
 
-            emit_fp_op(fb, env, op, cur_pc);
+            emit_fp_op(fb, env, op, cur_pc, on_fault_exit);
 
             fb.ins().jump(merge_blk, &[]);
             fb.switch_to_block(merge_blk);
@@ -1661,6 +1773,7 @@ fn emit_ops_list(
                     dst: op.dst,
                     val: ret_addr,
                     pred: pred_val,
+                    port: u16::from(op.unit_bit),
                 });
             }
             let body_blk = fb.create_block();
@@ -1697,7 +1810,14 @@ fn emit_ops_list(
 
 /// Lowers one floating-point op (`ADDSP`..`INTDP`) with exact C674x flag/subnormal parity.
 #[allow(clippy::too_many_lines, clippy::similar_names)]
-fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc: u32) {
+fn emit_fp_op(
+    fb: &mut FunctionBuilder<'_>,
+    env: &EmitEnv,
+    op: &C674xOp,
+    cur_pc: u32,
+    on_fault_exit: Block,
+) {
+    let unit_port = u16::from(op.unit_bit);
     match op.op {
         x if x == C674xOpKind::Addsp as u8
             || x == C674xOpKind::Subsp as u8
@@ -1768,7 +1888,7 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
 
             fb.switch_to_block(fast_blk);
             fb.seal_block(fast_blk);
-            env.emit_sched_gpr(fb, 4, op.dst, fr, cur_pc);
+            env.emit_sched_gpr(fb, 4, op.dst, fr, cur_pc, unit_port, on_fault_exit);
             fb.ins().jump(done_blk, &[]);
 
             fb.switch_to_block(slow_blk);
@@ -1778,12 +1898,15 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let ok_v = fb.ins().iconst(I32, i64::from(op.op));
             let dst_v = fb.ins().iconst(I32, i64::from(op.dst));
             let aux_v = fb.ins().iconst(I32, i64::from(op.aux));
-            fb.ins().call(
+            let unit_v = fb.ins().iconst(I32, i64::from(op.unit_bit));
+            let call = fb.ins().call(
                 env.refs.rt_fp_slow_sp,
-                &[env.ctx_ptr, ok_v, fa, fb_val, dst_v, aux_v],
+                &[env.ctx_ptr, ok_v, fa, fb_val, dst_v, aux_v, unit_v],
             );
+            let fault = fb.inst_results(call)[0];
             env.reload_after_rt(fb);
-            fb.ins().jump(done_blk, &[]);
+            let is_fault = fb.ins().icmp_imm(IntCC::NotEqual, fault, 0);
+            fb.ins().brif(is_fault, on_fault_exit, &[], done_blk, &[]);
 
             fb.switch_to_block(done_blk);
             fb.seal_block(done_blk);
@@ -1812,8 +1935,8 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let lo = fb.ins().ireduce(I32, bits);
             let hi64 = fb.ins().ushr_imm(bits, 32);
             let hi = fb.ins().ireduce(I32, hi64);
-            env.emit_sched_gpr(fb, 4, op.dst, lo, cur_pc);
-            env.emit_sched_gpr(fb, 5, op.dst + 1, hi, cur_pc);
+            env.emit_sched_gpr(fb, 4, op.dst, lo, cur_pc, unit_port, on_fault_exit);
+            env.emit_sched_gpr(fb, 5, op.dst + 1, hi, cur_pc, unit_port, on_fault_exit);
             fb.ins().jump(done_blk, &[]);
 
             fb.switch_to_block(slow_blk);
@@ -1823,12 +1946,15 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let ok_v = fb.ins().iconst(I32, i64::from(op.op));
             let dst_v = fb.ins().iconst(I32, i64::from(op.dst));
             let aux_v = fb.ins().iconst(I32, i64::from(op.aux));
-            fb.ins().call(
+            let unit_v = fb.ins().iconst(I32, i64::from(op.unit_bit));
+            let call = fb.ins().call(
                 env.refs.rt_fp_slow_sp,
-                &[env.ctx_ptr, ok_v, fa, fb_val, dst_v, aux_v],
+                &[env.ctx_ptr, ok_v, fa, fb_val, dst_v, aux_v, unit_v],
             );
+            let fault = fb.inst_results(call)[0];
             env.reload_after_rt(fb);
-            fb.ins().jump(done_blk, &[]);
+            let is_fault = fb.ins().icmp_imm(IntCC::NotEqual, fault, 0);
+            fb.ins().brif(is_fault, on_fault_exit, &[], done_blk, &[]);
 
             fb.switch_to_block(done_blk);
             fb.seal_block(done_blk);
@@ -1851,8 +1977,8 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let lo = fb.ins().ireduce(I32, bits);
             let hi64 = fb.ins().ushr_imm(bits, 32);
             let hi = fb.ins().ireduce(I32, hi64);
-            env.emit_sched_gpr(fb, 1, op.dst, lo, cur_pc);
-            env.emit_sched_gpr(fb, 2, op.dst + 1, hi, cur_pc);
+            env.emit_sched_gpr(fb, 1, op.dst, lo, cur_pc, unit_port, on_fault_exit);
+            env.emit_sched_gpr(fb, 2, op.dst + 1, hi, cur_pc, unit_port, on_fault_exit);
             fb.ins().jump(done_blk, &[]);
 
             fb.switch_to_block(slow_blk);
@@ -1863,12 +1989,15 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let zero32 = fb.ins().iconst(I32, 0);
             let dst_v = fb.ins().iconst(I32, i64::from(op.dst));
             let aux_v = fb.ins().iconst(I32, i64::from(op.aux));
-            fb.ins().call(
+            let unit_v = fb.ins().iconst(I32, i64::from(op.unit_bit));
+            let call = fb.ins().call(
                 env.refs.rt_fp_slow_sp,
-                &[env.ctx_ptr, ok_v, zero32, fb_val, dst_v, aux_v],
+                &[env.ctx_ptr, ok_v, zero32, fb_val, dst_v, aux_v, unit_v],
             );
+            let fault = fb.inst_results(call)[0];
             env.reload_after_rt(fb);
-            fb.ins().jump(done_blk, &[]);
+            let is_fault = fb.ins().icmp_imm(IntCC::NotEqual, fault, 0);
+            fb.ins().brif(is_fault, on_fault_exit, &[], done_blk, &[]);
 
             fb.switch_to_block(done_blk);
             fb.seal_block(done_blk);
@@ -1908,7 +2037,7 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
 
             fb.switch_to_block(fast_blk);
             fb.seal_block(fast_blk);
-            env.emit_sched_gpr(fb, 4, op.dst, fr, cur_pc);
+            env.emit_sched_gpr(fb, 4, op.dst, fr, cur_pc, unit_port, on_fault_exit);
             fb.ins().jump(done_blk, &[]);
 
             fb.switch_to_block(slow_blk);
@@ -1917,10 +2046,13 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             env.sync_to_cpu(fb, Some(pc_v));
             let dst_v = fb.ins().iconst(I32, i64::from(op.dst));
             let aux_v = fb.ins().iconst(I32, i64::from(op.aux));
-            fb.ins()
+            let call = fb
+                .ins()
                 .call(env.refs.rt_fp_slow_dpsp, &[env.ctx_ptr, raw, dst_v, aux_v]);
+            let fault = fb.inst_results(call)[0];
             env.reload_after_rt(fb);
-            fb.ins().jump(done_blk, &[]);
+            let is_fault = fb.ins().icmp_imm(IntCC::NotEqual, fault, 0);
+            fb.ins().brif(is_fault, on_fault_exit, &[], done_blk, &[]);
 
             fb.switch_to_block(done_blk);
             fb.seal_block(done_blk);
@@ -1943,7 +2075,7 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
 
             fb.switch_to_block(fast_blk);
             fb.seal_block(fast_blk);
-            env.emit_sched_gpr(fb, 4, op.dst, fr, cur_pc);
+            env.emit_sched_gpr(fb, 4, op.dst, fr, cur_pc, unit_port, on_fault_exit);
             fb.ins().jump(done_blk, &[]);
 
             fb.switch_to_block(slow_blk);
@@ -1954,12 +2086,15 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let zero32 = fb.ins().iconst(I32, 0);
             let dst_v = fb.ins().iconst(I32, i64::from(op.dst));
             let aux_v = fb.ins().iconst(I32, i64::from(op.aux));
-            fb.ins().call(
+            let unit_v = fb.ins().iconst(I32, i64::from(op.unit_bit));
+            let call = fb.ins().call(
                 env.refs.rt_fp_slow_sp,
-                &[env.ctx_ptr, ok_v, zero32, fb_val, dst_v, aux_v],
+                &[env.ctx_ptr, ok_v, zero32, fb_val, dst_v, aux_v, unit_v],
             );
+            let fault = fb.inst_results(call)[0];
             env.reload_after_rt(fb);
-            fb.ins().jump(done_blk, &[]);
+            let is_fault = fb.ins().icmp_imm(IntCC::NotEqual, fault, 0);
+            fb.ins().brif(is_fault, on_fault_exit, &[], done_blk, &[]);
 
             fb.switch_to_block(done_blk);
             fb.seal_block(done_blk);
@@ -1971,8 +2106,8 @@ fn emit_fp_op(fb: &mut FunctionBuilder<'_>, env: &EmitEnv, op: &C674xOp, cur_pc:
             let lo = fb.ins().ireduce(I32, bits);
             let hi64 = fb.ins().ushr_imm(bits, 32);
             let hi = fb.ins().ireduce(I32, hi64);
-            env.emit_sched_gpr(fb, 4, op.dst, lo, cur_pc);
-            env.emit_sched_gpr(fb, 5, op.dst + 1, hi, cur_pc);
+            env.emit_sched_gpr(fb, 4, op.dst, lo, cur_pc, unit_port, on_fault_exit);
+            env.emit_sched_gpr(fb, 5, op.dst + 1, hi, cur_pc, unit_port, on_fault_exit);
         }
         _ => {}
     }
@@ -2196,7 +2331,7 @@ fn compile_chunk(
             pkt_pc,
             ret_status_blk,
         );
-        env.emit_commit_e1(&mut fb, &e1, pkt_pc);
+        env.emit_commit_e1(&mut fb, &e1, pkt_pc, ret_status_blk);
 
         if pkt.has_ctrl != 0 {
             env.sync_to_cpu(&mut fb, Some(body_pc));
@@ -2802,7 +2937,7 @@ fn compile_sploop(
             fb.switch_to_block(after_spw_eval);
             fb.seal_block(after_spw_eval);
 
-            env.emit_commit_e1(&mut fb, &e1, sl.body_start_pc);
+            env.emit_commit_e1(&mut fb, &e1, sl.body_start_pc, ret_status_blk);
 
             let term_blk = fb.create_block();
             let keep_going_blk = fb.create_block();
@@ -2878,8 +3013,14 @@ fn compile_sploop(
             let fi_mul = fb.ins().imul_imm(fi, ii as i64);
             let de_cand = fb.ins().iadd_imm(fi_mul, i64::from(sl.dynlen) - 1);
             let de_gt = fb.ins().icmp(IntCC::SignedGreaterThan, de_cand, term_t);
-            let de = fb.ins().select(de_gt, de_cand, term_t);
-            let first_post = fb.ins().iadd_imm(term_t, 1 + i64::from(sl.fetch_delay));
+            let de_counted = fb.ins().select(de_gt, de_cand, term_t);
+            // SPLOOPW (kind == 3) has no hardware epilog: drain_end = term_t.
+            let de = fb.ins().select(is_kind3, term_t, de_counted);
+            let first_post_counted = fb.ins().iadd_imm(term_t, 1 + i64::from(sl.fetch_delay));
+            let first_post_spw = fb.ins().iadd_imm(term_t, 1);
+            let first_post = fb
+                .ins()
+                .select(is_kind3, first_post_spw, first_post_counted);
             fb.ins()
                 .store(MemFlags::trusted(), fi, env.cpu_ptr, OFF_LOOP_FINAL_ITER);
             fb.ins()
@@ -2923,7 +3064,7 @@ fn compile_sploop(
             fb.switch_to_block(keep_going_blk);
             fb.seal_block(keep_going_blk);
         } else {
-            env.emit_commit_e1(&mut fb, &e1, sl.body_start_pc);
+            env.emit_commit_e1(&mut fb, &e1, sl.body_start_pc, ret_status_blk);
         }
 
         let bt = fb.use_var(v_t);
@@ -3045,14 +3186,14 @@ pub(crate) fn compile_image(disc: &DiscoveredImage) -> Result<CompiledModule, St
             .declare_function(
                 "jit_rt_fp_slow_sp",
                 Linkage::Import,
-                &make_sig(cc, &[ptr_ty, I32, I32, I32, I32, I32], &[]),
+                &make_sig(cc, &[ptr_ty, I32, I32, I32, I32, I32, I32], &[I32]),
             )
             .map_err(|e| e.to_string())?,
         rt_fp_slow_dpsp: module
             .declare_function(
                 "jit_rt_fp_slow_dpsp",
                 Linkage::Import,
-                &make_sig(cc, &[ptr_ty, I64, I32, I32], &[]),
+                &make_sig(cc, &[ptr_ty, I64, I32, I32], &[I32]),
             )
             .map_err(|e| e.to_string())?,
         rt_pipe_fault: module
@@ -3073,7 +3214,7 @@ pub(crate) fn compile_image(disc: &DiscoveredImage) -> Result<CompiledModule, St
             .declare_function(
                 "c674x_hlp_sched_gpr",
                 Linkage::Local,
-                &make_sig(cc, &[ptr_ty, I64, I32, I32, I32], &[I32]),
+                &make_sig(cc, &[ptr_ty, I64, I32, I32, I32, I32], &[I32]),
             )
             .map_err(|e| e.to_string())?,
         hlp_sched_br: module

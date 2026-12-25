@@ -268,6 +268,10 @@ pub(crate) fn decode_meta16(
         ci.span = (1 + ((h >> 13) & 7)) as u8;
         return;
     }
+    if (h & 0x1c7e) == 0x0c76 {
+        ci.unit_bit = UNIT_D2;
+        return;
+    }
 
     let u = (h >> 3) & 3;
     if u == 0 {
