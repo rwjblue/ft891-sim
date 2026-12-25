@@ -139,6 +139,10 @@ cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
 cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
   --kiwisdr kiwisdr.example.org:8073
+
+# Run a loopback-only WebSocket relay so the HTTPS browser simulator can tune a plain-HTTP KiwiSDR via ws://127.0.0.1:8074
+cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+  --kiwi-relay 127.0.0.1:8074 --kiwisdr kiwisdr.example.org:8073
 ```
 
 Run `cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- --list-audio` to inspect available OS output/input devices. Omit `--features audio` for zero-system-dependency headless/CAT-only builds (on Linux, `--features audio` requires `libasound2-dev` and `pkg-config`).

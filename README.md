@@ -4,7 +4,7 @@ Clean-room MIT Rust simulator for the **Yaesu FT-891** transceiver — modeling 
 
 - **Try it live in the browser:** [ft891.n1rwj.com/simulator.html](https://ft891.n1rwj.com/simulator.html) *(hosted by the companion [FT-891 Firmware Study](https://github.com/rwjblue/ft-891-firmware-study) using `ft891sim.wasm` built from this repository)*
 - **Rust core crate on crates.io:** [`ft891-sim-core`](https://crates.io/crates/ft891-sim-core) (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero runtime dependencies)
-- **Deep dives:** [Architecture](docs/architecture.md) · [Developer Walkthrough](docs/walkthrough.md) · [Changelog](CHANGELOG.md)
+- **Deep dives:** [Architecture](docs/architecture.md) · [Developer Walkthrough](docs/walkthrough.md) · [Changelog](CHANGELOG.md) · [Releasing](RELEASE.md)
 
 > **Firmware notice:** This repository never distributes Yaesu firmware or manual content. Running real stock or patched FT-891 images requires supplying your own firmware files from outside this checkout.
 
@@ -80,6 +80,10 @@ cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
 cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip path/to/FT-891_Firmware_Update_2022_12.zip --kiwisdr host.example:8073
 
+# Or expose a loopback-only WebSocket relay for the HTTPS browser simulator to tune any plain-HTTP KiwiSDR
+cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+  --kiwi-relay 127.0.0.1:8074 --kiwisdr host.example:8073
+
 # Execute a standalone H8SX ELF binary (with optional strict write checks and NDJSON observer)
 cargo run --release -p ft891-sim-cli --bin h8sx-elf-run -- path/to/test.elf
 
@@ -106,7 +110,11 @@ Requires Rust `1.85+` (`1.88+` for `ft891-sim-napi`, pinned via `mise.toml` alon
 mise run check
 ```
 
-`mise run check` runs `cargo fmt --all -- --check`, `#![no_std]` and `wasm-slim` feature checks on `ft891-sim-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace`, `mise run test-wasm`, and `mise run test-napi`.
+`mise run check` runs `cargo fmt --all -- --check`, `#![no_std]` and `wasm-slim` feature checks on `ft891-sim-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace`, `mise run test-wasm`, `mise run test-napi`, `scripts/validate-changelog.mjs`, and `tests/release.test.mjs`.
+
+## Prebuilt distributions (npm & GitHub Releases)
+
+Tagged releases publish `@rwjblue/ft891-sim` (bundling `wasm/ft891sim.wasm` plus zero-script platform `optionalDependencies` for `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, and `linux-arm64-gnu` carrying `ft891sim.node` and the native CLI binaries), GitHub Release tarballs with `SHA256SUMS`, and `ft891-sim-core` on `crates.io`. See [RELEASE.md](RELEASE.md) for the exact preparation and OIDC publishing steps.
 
 ## Related repositories
 

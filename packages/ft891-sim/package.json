@@ -1,0 +1,60 @@
+{
+  "name": "@rwjblue/ft891-sim",
+  "version": "0.1.0",
+  "description": "Prebuilt Node-API addon, freestanding WebAssembly module, and native CLIs for the clean-room Rust Yaesu FT-891 simulator",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./wasm": {
+      "types": "./wasm.d.ts",
+      "import": "./wasm.mjs"
+    },
+    "./wasm/ft891sim.wasm": "./wasm/ft891sim.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "wasm.mjs",
+    "wasm.d.ts",
+    "wasm/ft891sim.wasm",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rwjblue/ft891-sim.git",
+    "directory": "packages/ft891-sim"
+  },
+  "homepage": "https://github.com/rwjblue/ft891-sim#readme",
+  "bugs": {
+    "url": "https://github.com/rwjblue/ft891-sim/issues"
+  },
+  "keywords": [
+    "yaesu",
+    "ft891",
+    "ham-radio",
+    "simulator",
+    "wasm",
+    "napi"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "optionalDependencies": {
+    "@rwjblue/ft891-sim-darwin-arm64": "0.1.0",
+    "@rwjblue/ft891-sim-darwin-x64": "0.1.0",
+    "@rwjblue/ft891-sim-linux-x64-gnu": "0.1.0",
+    "@rwjblue/ft891-sim-linux-arm64-gnu": "0.1.0"
+  }
+}

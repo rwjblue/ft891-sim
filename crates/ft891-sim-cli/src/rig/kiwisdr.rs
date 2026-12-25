@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -622,6 +622,145 @@ fn ws_read_frame(stream: &mut TcpStream) -> Result<WsFrame, String> {
     }
 }
 
+/// Rewrites the `Host:` header in an HTTP WebSocket upgrade request to `upstream_host`.
+fn rewrite_http_host_header(req: &[u8], upstream_host: &str) -> Vec<u8> {
+    let Some(hdr_end) = req.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return req.to_vec();
+    };
+    let head = String::from_utf8_lossy(&req[..hdr_end]);
+    let mut out = String::with_capacity(req.len() + 32);
+    let mut saw_host = false;
+    for (idx, line) in head.split("\r\n").enumerate() {
+        if idx > 0 {
+            out.push_str("\r\n");
+        }
+        if idx > 0
+            && line
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("host:"))
+        {
+            out.push_str("Host: ");
+            out.push_str(upstream_host);
+            saw_host = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !saw_host {
+        out.push_str("\r\nHost: ");
+        out.push_str(upstream_host);
+    }
+    out.push_str("\r\n\r\n");
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(&req[hdr_end + 4..]);
+    bytes
+}
+
+fn relay_single_client(mut client: TcpStream, target_host: &str, target_port: u16) {
+    let _ = client.set_nodelay(true);
+    let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+
+    let mut req = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    let mut found_end = false;
+    while req.len() < 8192 {
+        match client.read(&mut tmp) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                req.extend_from_slice(&tmp[..n]);
+                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    found_end = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !found_end {
+        return;
+    }
+
+    let upstream_spec = format!("{target_host}:{target_port}");
+    let Ok(mut addrs) = upstream_spec.to_socket_addrs() else {
+        return;
+    };
+    let Some(upstream_addr) = addrs.next() else {
+        return;
+    };
+    let Ok(mut upstream) = TcpStream::connect_timeout(&upstream_addr, Duration::from_secs(6))
+    else {
+        return;
+    };
+    let _ = upstream.set_nodelay(true);
+    let _ = client.set_read_timeout(None);
+
+    let rewritten = rewrite_http_host_header(&req, &upstream_spec);
+    if upstream.write_all(&rewritten).is_err() {
+        return;
+    }
+
+    let (Ok(mut c_read), Ok(mut u_write)) = (client.try_clone(), upstream.try_clone()) else {
+        return;
+    };
+    let t = thread::spawn(move || {
+        let _ = io::copy(&mut c_read, &mut u_write);
+        let _ = u_write.shutdown(std::net::Shutdown::Both);
+        let _ = c_read.shutdown(std::net::Shutdown::Both);
+    });
+    let _ = io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(std::net::Shutdown::Both);
+    let _ = upstream.shutdown(std::net::Shutdown::Both);
+    let _ = t.join();
+}
+
+/// Runs a loopback-only WebSocket TCP relay forwarding `ws://<bind_addr>/...` strictly
+/// to the configured `KiwiSDR` `target_endpoint` (`host[:port]`).
+///
+/// Allows HTTPS browser simulator sessions (e.g. `https://ft891.n1rwj.com/simulator.html`)
+/// to connect to plain-HTTP `KiwiSDR` receivers via `ws://127.0.0.1:<port>` without mixed-content
+/// blocks or SSRF exposure.
+pub fn run_kiwi_ws_relay(
+    bind_addr: &str,
+    target_endpoint: &str,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let sock_addr: SocketAddr = bind_addr.parse().map_err(|_| {
+        format!("invalid --kiwi-relay bind address '{bind_addr}' (expected e.g. 127.0.0.1:8074)")
+    })?;
+    if !sock_addr.ip().is_loopback() {
+        return Err(format!(
+            "--kiwi-relay must bind to a loopback address (127.0.0.1 or [::1]), got '{bind_addr}'"
+        ));
+    }
+    let (target_host, target_port) = parse_host_port(target_endpoint)?;
+    let listener = TcpListener::bind(sock_addr)
+        .map_err(|e| format!("failed to bind --kiwi-relay on {sock_addr}: {e}"))?;
+    let actual_addr = listener.local_addr().unwrap_or(sock_addr);
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to set relay nonblocking: {e}"))?;
+
+    eprintln!(
+        "KiwiSDR loopback WebSocket relay listening on ws://{actual_addr} -> ws://{target_host}:{target_port}"
+    );
+    eprintln!("Press Ctrl+C to stop.");
+
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _peer)) => {
+                let h = target_host.clone();
+                thread::spawn(move || relay_single_client(stream, &h, target_port));
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,5 +833,47 @@ mod tests {
             parse_host_port("ws://192.168.1.50:8074/").unwrap(),
             ("192.168.1.50".to_string(), 8074)
         );
+    }
+
+    #[test]
+    fn kiwi_ws_relay_rejects_non_loopback_and_forwards_with_rewritten_host() {
+        let stop = AtomicBool::new(true);
+        assert!(run_kiwi_ws_relay("0.0.0.0:8074", "example.org:8073", &stop).is_err());
+
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("bind mock upstream");
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_thread = thread::spawn(move || {
+            let (mut s, _) = upstream.accept().expect("accept relay");
+            let mut buf = [0u8; 512];
+            let n = s.read(&mut buf).expect("read upgrade");
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\nPING")
+                .expect("write response");
+            text
+        });
+
+        let relay_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock relay");
+        let relay_port = relay_listener.local_addr().unwrap().port();
+        let relay_thread = thread::spawn(move || {
+            let (client, _) = relay_listener.accept().expect("accept browser");
+            relay_single_client(client, "127.0.0.1", up_port);
+        });
+
+        let mut browser = TcpStream::connect(("127.0.0.1", relay_port)).expect("connect relay");
+        browser
+            .write_all(
+                b"GET /kiwi/12345/SND HTTP/1.1\r\nHost: 127.0.0.1:8074\r\nUpgrade: websocket\r\n\r\n",
+            )
+            .expect("send upgrade");
+        let mut resp = Vec::new();
+        browser.read_to_end(&mut resp).expect("read relay reply");
+
+        let seen = up_thread.join().expect("upstream thread");
+        relay_thread.join().expect("relay thread");
+        assert!(
+            seen.contains(&format!("Host: 127.0.0.1:{up_port}\r\n")),
+            "expected rewritten Host header, got: {seen}"
+        );
+        assert!(resp.ends_with(b"PING"));
     }
 }

@@ -33,7 +33,7 @@ use crate::rig::audio::{AudioBridge, print_audio_devices};
 use crate::rig::cat_io::CatBridge;
 use crate::rig::firmware::{DspImage, FirmwareBundle, load_from_files, load_from_zip};
 use crate::rig::iq_wav::IqWavPlayer;
-use crate::rig::kiwisdr::KiwiSdrClient;
+use crate::rig::kiwisdr::{KiwiSdrClient, run_kiwi_ws_relay};
 use crate::rig::lcd_ui::{TerminalUi, UiStatus};
 
 const STEP_MS: u32 = 4;
@@ -96,6 +96,7 @@ struct RigConfig {
     iq_center_hz: Option<u32>,
     swap_iq: bool,
     kiwisdr: Option<String>,
+    kiwi_relay: Option<String>,
     kiwi_user: String,
     kiwi_pass: String,
     lcd: bool,
@@ -132,6 +133,7 @@ impl Default for RigConfig {
             iq_center_hz: None,
             swap_iq: false,
             kiwisdr: None,
+            kiwi_relay: None,
             kiwi_user: "ft891-rig".to_string(),
             kiwi_pass: "#".to_string(),
             lcd: true,
@@ -202,6 +204,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<RigConfig, Stri
             }
             "--swap-iq" => cfg.swap_iq = true,
             "--kiwisdr" => cfg.kiwisdr = Some(next_val("--kiwisdr", &mut it)?),
+            "--kiwi-relay" => cfg.kiwi_relay = Some(next_val("--kiwi-relay", &mut it)?),
             "--kiwi-user" => cfg.kiwi_user = next_val("--kiwi-user", &mut it)?,
             "--kiwi-pass" => cfg.kiwi_pass = next_val("--kiwi-pass", &mut it)?,
             "--no-lcd" => cfg.lcd = false,
@@ -226,6 +229,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<RigConfig, Stri
 
     if cfg.iq_wav_path.is_some() && cfg.kiwisdr.is_some() {
         return Err("--iq-wav and --kiwisdr cannot be used at the same time".to_string());
+    }
+    if cfg.kiwi_relay.is_some() && cfg.kiwisdr.is_none() {
+        return Err("--kiwi-relay requires --kiwisdr <host[:port]>".to_string());
     }
     Ok(cfg)
 }
@@ -290,6 +296,7 @@ RF INPUT SOURCES:
   --iq-center <freq>     Override I/Q center freq (e.g. 14030kHz, 14.074MHz, 7030000)
   --swap-iq              Swap I and Q channels on I/Q input
   --kiwisdr <host[:port]> Stream live HF I/Q from a KiwiSDR (auto-follows VFO!)
+  --kiwi-relay <bind>    Run a loopback-only WebSocket relay (e.g. 127.0.0.1:8074) for browser simulator access to --kiwisdr
   --kiwi-user <name>     KiwiSDR ident_user tag (default: ft891-rig)
   --kiwi-pass <pw>       KiwiSDR password if required (default: #)
 
@@ -379,6 +386,10 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
     }
     if cfg.list_audio {
         return print_audio_devices();
+    }
+    if let (Some(bind), Some(target)) = (cfg.kiwi_relay.as_deref(), cfg.kiwisdr.as_deref()) {
+        install_signal_handlers();
+        return run_kiwi_ws_relay(bind, target, &CTRL_C_FLAG);
     }
 
     let fw = load_firmware(cfg)?;
