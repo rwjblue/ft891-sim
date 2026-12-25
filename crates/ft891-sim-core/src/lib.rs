@@ -18,6 +18,7 @@ pub mod dsp_board;
 pub mod dsp_mock;
 pub mod fram;
 pub mod h8sx;
+pub mod snapshot;
 
 #[deprecated(
     since = "0.1.1",
