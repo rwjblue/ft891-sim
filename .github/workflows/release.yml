@@ -1,0 +1,272 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version to stage and verify (does not publish)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Validate release tag, manifests, and changelog
+        id: meta
+        run: |
+          set -euo pipefail
+          node scripts/validate-changelog.mjs
+          CARGO_VER=$(node -e '
+            const fs = require("fs");
+            const m = fs.readFileSync("Cargo.toml", "utf8").match(/\[workspace\.package\][\s\S]*?\nversion\s*=\s*"(\d+\.\d+\.\d+)"/);
+            if (!m) process.exit(1);
+            console.log(m[1]);
+          ')
+          NPM_VER=$(node -e 'console.log(require("./packages/ft891-sim/package.json").version)')
+          if [[ "$CARGO_VER" != "$NPM_VER" ]]; then
+            echo "error: Cargo.toml ($CARGO_VER) != packages/ft891-sim/package.json ($NPM_VER)" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            EXPECTED="v${CARGO_VER}"
+            if [[ "$TAG" != "$EXPECTED" ]]; then
+              echo "error: tag $TAG does not match manifest version $EXPECTED" >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+              echo "error: tag commit ${GITHUB_SHA} is not on origin/main" >&2
+              exit 1
+            fi
+            node scripts/validate-changelog.mjs --extract "$CARGO_VER" > release-notes.md
+            echo "is_tag=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_tag=false" >> "$GITHUB_OUTPUT"
+            echo "tag=v${CARGO_VER}" >> "$GITHUB_OUTPUT"
+            printf "Dry-run staging for v%s\n" "$CARGO_VER" > release-notes.md
+          fi
+          echo "version=$CARGO_VER" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build-wasm:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build and verify freestanding ft891sim.wasm
+        run: |
+          mkdir -p dist
+          RUSTFLAGS="-C link-arg=--export-table" \
+            cargo build -p ft891-sim-wasm \
+              --target wasm32-unknown-unknown \
+              --profile release-wasm
+          cp target/wasm32-unknown-unknown/release-wasm/ft891_sim_wasm.wasm dist/ft891sim.wasm
+          node tests/wasm_table_spike.mjs dist/ft891sim.wasm
+      - name: Stage and pack @rwjblue/ft891-sim root npm tarball and WASM artifact
+        run: |
+          node scripts/stage-release.mjs --root-pkg --out dist/release
+          mkdir -p dist/release/npm-tarballs
+          npm pack ./dist/release/npm/ft891-sim --pack-destination dist/release/npm-tarballs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-root
+          path: dist/release/npm-tarballs/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-wasm
+          path: dist/release/github/ft891sim.wasm
+
+  build-native:
+    needs: [validate, build-wasm]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            os: macos-14
+            rust_target: aarch64-apple-darwin
+            native_smoke: true
+            cli_features: "--features audio"
+          - platform: darwin-x64
+            os: macos-14
+            rust_target: x86_64-apple-darwin
+            native_smoke: false
+            cli_features: "--features audio"
+          - platform: linux-x64-gnu
+            os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            native_smoke: true
+            cli_features: "--features audio"
+          - platform: linux-arm64-gnu
+            os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            native_smoke: true
+            cli_features: "--features audio"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Linux ALSA headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-wasm
+          path: dist
+      - name: Build native N-API addon, FFI library, CLIs, and TUI
+        run: |
+          cargo build --release --target ${{ matrix.rust_target }} -p ft891-sim-napi -p ft891-sim-ffi -p ft891-sim-tui
+          cargo build --release --target ${{ matrix.rust_target }} -p ft891-sim-cli ${{ matrix.cli_features }}
+      - name: Stage platform npm tarball and GitHub Release tarball
+        run: |
+          node scripts/stage-release.mjs \
+            --platform ${{ matrix.platform }} \
+            --release-dir target/${{ matrix.rust_target }}/release \
+            --out dist/release
+          mkdir -p dist/release/npm-tarballs
+          npm pack ./dist/release/npm/ft891-sim-${{ matrix.platform }} --pack-destination dist/release/npm-tarballs
+      - name: Smoke-test packaged npm install on native hosts
+        if: matrix.native_smoke
+        run: |
+          cp dist/release/npm/ft891-sim-${{ matrix.platform }}/ft891sim.node dist/ft891sim.node
+          node --test tests/napi.test.mjs
+          node --test tests/release.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-${{ matrix.platform }}
+          path: dist/release/npm-tarballs/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-${{ matrix.platform }}
+          path: dist/release/github/ft891-sim-*.tar.gz
+
+  publish-github-release:
+    needs: [validate, build-wasm, build-native]
+    if: needs.validate.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: github-*
+          merge-multiple: true
+          path: dist/release/github
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist/release
+      - name: Generate SHA256SUMS
+        run: node scripts/stage-release.mjs --checksums --out dist/release
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.validate.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/github/* --clobber
+          else
+            gh release create "$TAG" dist/release/github/* \
+              --title "$TAG" \
+              --notes-file dist/release/release-notes.md
+          fi
+
+  publish-npm:
+    needs: [validate, build-wasm, build-native, publish-github-release]
+    if: needs.validate.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: npm-*
+          path: dist/npm-artifacts
+      - name: Publish platform tarballs then root tarball via OIDC provenance
+        run: |
+          set -euo pipefail
+          VER="${{ needs.validate.outputs.version }}"
+          publish_if_missing() {
+            local dir="$1"
+            local tgz
+            tgz=$(ls "$dir"/*.tgz | head -n 1)
+            local name
+            name=$(tar -xOf "$tgz" package/package.json | node -e '
+              const fs = require("node:fs");
+              console.log(JSON.parse(fs.readFileSync(0, "utf8")).name);
+            ')
+            if npm view "${name}@${VER}" version >/dev/null 2>&1; then
+              echo "Skipping already-published ${name}@${VER}"
+            else
+              npm publish "$tgz" --provenance --access public
+            fi
+          }
+          for d in dist/npm-artifacts/npm-darwin-arm64 dist/npm-artifacts/npm-darwin-x64 dist/npm-artifacts/npm-linux-x64-gnu dist/npm-artifacts/npm-linux-arm64-gnu; do
+            publish_if_missing "$d"
+          done
+          publish_if_missing dist/npm-artifacts/npm-root
+
+  publish-crates:
+    needs: [validate, build-wasm, build-native, publish-github-release]
+    if: needs.validate.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - name: Publish ft891-sim-core to crates.io via OIDC
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          VER="${{ needs.validate.outputs.version }}"
+          if curl -fsSL "https://crates.io/api/v1/crates/ft891-sim-core/${VER}" >/dev/null 2>&1; then
+            echo "Skipping already-published ft891-sim-core@${VER}"
+          else
+            cargo publish -p ft891-sim-core --locked
+          fi

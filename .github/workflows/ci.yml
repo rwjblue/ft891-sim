@@ -46,6 +46,10 @@ jobs:
           cp target/release/libft891_sim_napi.so dist/ft891sim.node
           ls -lh dist/ft891sim.node
           FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs
+      - name: Validate changelog and release packaging
+        run: |
+          node scripts/validate-changelog.mjs
+          node --test tests/release.test.mjs
 
   napi-macos:
     runs-on: macos-latest
