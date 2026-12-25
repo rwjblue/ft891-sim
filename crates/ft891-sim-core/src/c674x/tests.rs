@@ -12,7 +12,7 @@ use crate::alloc_byte_array;
 use crate::c674x::{
     C674xActiveLoop, C674xBus, C674xCpu, C674xCtrlReg, C674xDecodedPkt, C674xInsn, C674xLoopCycle,
     C674xOp, C674xOpKind, C674xPktCache, C674xSploopTpl, C674xStatus, C674xWbSlot, CTRL_BASE,
-    LOOP_STEADY_CAP, reg_a, reg_b,
+    LOOP_STEADY_CAP, SPLOOP_CACHE_CAP, reg_a, reg_b,
 };
 
 const L2_BASE: u32 = 0x1180_0000;
@@ -1074,9 +1074,15 @@ fn test_jit_repr_c_layout_and_wasm_offsets() {
     assert!(size_of::<C674xCpu>() < 16_384);
 
     #[cfg(feature = "wasm-slim")]
-    assert_eq!(LOOP_STEADY_CAP, 24);
+    {
+        assert_eq!(LOOP_STEADY_CAP, 24);
+        assert_eq!(SPLOOP_CACHE_CAP, 96);
+    }
     #[cfg(not(feature = "wasm-slim"))]
-    assert_eq!(LOOP_STEADY_CAP, 48);
+    {
+        assert_eq!(LOOP_STEADY_CAP, 48);
+        assert_eq!(SPLOOP_CACHE_CAP, 192);
+    }
 }
 
 // ---- Test: SPRUFE8B §4.2.14 4-Phase MPYDP Operand Reads (INTDP -> 3 cycles -> MPYDP) ----
@@ -1147,4 +1153,122 @@ fn test_mpydp_phased_reads() {
     assert_eq!(cpu.gpr[usize::from(reg_a(10))], 0);
     assert_eq!(cpu.gpr[usize::from(reg_a(11))], 0);
     assert_eq!(cpu.ctrl[C674xCtrlReg::Fmcr.idx()], 0);
+}
+
+#[test]
+fn test_compact_fast_op_decode_parity() {
+    use super::decode::compile_op;
+
+    // Exercise each newly pre-decoded compact 16-bit class and confirm:
+    //  1) `compile_op` produces a fast op (not `Cold16`), and
+    //  2) cached fast execution matches uncached `exec_insn16` bit-for-bit.
+    //
+    // Fetch-packet header word at +0x1c:
+    //   bits 31..28 = 0xE (compact header), bits 21..19 = dsz (4 = LDDW/STDW),
+    //   bit 17 = rs (0), bit 16 = br (0), bit 15 = sat (0), bit 0..13 = layout/p.
+    let cases: &[(u16, u8)] = &[
+        // low2=2, sz=0, dsz=4, na=0, ldst=1, j10=1, j11=1, j14=0 (LDDW *A4++[1], A1:A0)
+        (0x0c0c, 4),
+        // low2=2, sz=0, dsz=4, na=0, ldst=0, j10=1, j11=1, j14=0 (STDW A1:A0, *A4++[1])
+        (0x0c04, 4),
+        // low2=3, j5=1, j6=0, u=0, j10=0, t=1: CMPLT 0, A4, A0 (0x5226)
+        (0x5226, 0),
+        // low2=1, j3=0, j4=1: MVK ucst8 -> A2 (0x7512)
+        (0x7512, 0),
+        // low2=1, j3=0, j4=0, j10=0, op=3: zext16/sext16 (0x70f3)
+        (0x70f3, 0),
+        // low2=1, j3=1, br=0, j10=1, j11=0: SHL by table (src=A4, dst=A1, sh=1)
+        (0x261a, 0),
+        // low2=1, j3=0, j4=0, j10=1, op=2, sat=0: SHRU imm
+        (0x4442, 0),
+        // low2=1, j3=0, j4=0, j10=0, op=1: bit set on A4
+        (0x0222, 0),
+    ];
+
+    for &(hw, dsz) in cases {
+        let ci = C674xInsn {
+            addr: L2_BASE + 0x400,
+            raw: u32::from(hw),
+            packet_next: L2_BASE + 0x402,
+            length: 2,
+            is16: 1,
+            hdr_dsz: dsz,
+            pred_reg: -1,
+            ..C674xInsn::default()
+        };
+        let mut compiled = C674xOp::default();
+        let mut cold_pool = [C674xInsn::default(); 4];
+        let mut cold_cnt = 0u32;
+        assert!(compile_op(
+            &ci,
+            &mut compiled,
+            &mut cold_pool,
+            &mut cold_cnt,
+            4
+        ));
+        assert_ne!(
+            compiled.op,
+            C674xOpKind::Cold16 as u8,
+            "expected compact hw=0x{hw:04x} (dsz={dsz}) to compile to a fast op"
+        );
+        assert_eq!(cold_cnt, 0);
+
+        // Build a 32-byte compact fetch packet containing `hw` at +0x400 and NOPs after.
+        // Header bits: [31:28]=0xE, [27:21]=layout (all 7 words compact), [18:16]=dsz, [13:0]=p=0.
+        let hdr = 0xe000_0000u32 | (0x7fu32 << 21) | (u32::from(dsz) << 16);
+        let run_one = |cached: bool| -> ([u32; 64], [u8; 32]) {
+            let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+            bus.put_u32(0x400, u32::from(hw) | (0x0c6eu32 << 16));
+            for off in (0x404..0x41c).step_by(4) {
+                bus.put_u32(off, 0x0c6e_0c6e);
+            }
+            bus.put_u32(0x41c, hdr);
+            bus.put_u32(0x420, enc_nop(8, false));
+            // Seed L2 data at 0x800 for LDDW/STDW
+            bus.put_u32(0x800, 0x1122_3344);
+            bus.put_u32(0x804, 0x5566_7788);
+            cpu.cache_invalidate();
+            cpu.pc = L2_BASE + 0x400;
+            cpu.gpr[usize::from(reg_a(0))] = 0xdead_beef;
+            cpu.gpr[usize::from(reg_a(1))] = 0xcafe_babe;
+            cpu.gpr[usize::from(reg_a(2))] = 0x0000_8001;
+            cpu.gpr[usize::from(reg_a(3))] = 0xffff_ff80;
+            cpu.gpr[usize::from(reg_a(4))] = L2_BASE + 0x800;
+            cpu.gpr[usize::from(reg_b(0))] = 0x8765_4321;
+            cpu.gpr[usize::from(reg_b(4))] = L2_BASE + 0x800;
+            assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::Ok);
+            cpu.drain_pipeline(&mut bus);
+            let mut mem_snap = [0u8; 32];
+            mem_snap.copy_from_slice(&bus.l2[0x800..0x820]);
+            (cpu.gpr, mem_snap)
+        };
+
+        let (g_uncached, m_uncached) = run_one(false);
+        let (g_cached, m_cached) = run_one(true);
+        assert_eq!(
+            g_cached, g_uncached,
+            "GPR parity mismatch for hw=0x{hw:04x}"
+        );
+        assert_eq!(m_cached, m_uncached, "L2 parity mismatch for hw=0x{hw:04x}");
+    }
+}
+
+#[test]
+fn test_schedule_or_ctrl_preserves_delayed_sticky_flag_across_subsequent_mvc_clear() {
+    use super::exec::{schedule_or_ctrl, schedule_write};
+
+    // An FP op at cycle 0 schedules FADCR |= 0x80 at cycle 4 even when INEX is already set.
+    // A subsequent MVC -> FADCR = 0 at cycle 1 commits at cycle 2, and the delayed OR must
+    // still restore INEX at cycle 4.
+    let (mut cpu, _bus) = new_cpu_and_bus(false);
+    cpu.ctrl[C674xCtrlReg::Fadcr.idx()] = 0x80;
+    schedule_or_ctrl(&mut cpu, 4, C674xCtrlReg::Fadcr, 0x80);
+    cpu.cycle = 1;
+    schedule_write(&mut cpu, 1, C674xCtrlReg::Fadcr.slot(), 0, 0xffff_ffff);
+    cpu.cycle = 2;
+    cpu.commit_writebacks();
+    assert_eq!(cpu.ctrl[C674xCtrlReg::Fadcr.idx()], 0);
+    cpu.cycle = 4;
+    cpu.commit_writebacks();
+    assert_eq!(cpu.ctrl[C674xCtrlReg::Fadcr.idx()], 0x80);
 }

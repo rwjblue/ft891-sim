@@ -765,7 +765,7 @@ pub(crate) fn compile_op(
             };
             return true;
         }
-        // Doff4 / Dinc / Ddec (non-DW, non-Dind, aligned kinds 0..=4)
+        // Doff4 / Dinc / Ddec (aligned word/half/byte/doubleword, non-Dind)
         if low2 == 2 {
             let sz = (hw >> 9) & 1;
             let dsz = u32::from(ci.hdr_dsz);
@@ -773,6 +773,32 @@ pub(crate) fn compile_op(
             let j10 = (hw >> 10) & 1;
             let j11 = (hw >> 11) & 1;
             let is_dw = sz == 0 && dsz >= 4;
+            if is_dw && (j10 == 0 || j11 != 0) && ((hw >> 4) & 1) == 0 {
+                let ptr = ((if s != 0 { 32 } else { 0 }) + 4 + ((hw >> 7) & 3)) as u8;
+                out.dst = creg_pair2(t, rs, (hw >> 5) & 3);
+                out.src2 = ptr;
+                out.op = if ldst != 0 {
+                    C674xOpKind::LddwImm as u8
+                } else {
+                    C674xOpKind::StdwImm as u8
+                };
+                if j10 == 0 {
+                    let ucst4 = (j11 << 3) | ((hw >> 13) & 7);
+                    out.imm = ucst4 << 3;
+                    out.aux = amr_flag_for_slot(ptr);
+                    return true;
+                }
+                let ucst2 = ((hw >> 13) & 1) + 1;
+                let j14 = (hw >> 14) & 1;
+                let delta = ucst2 << 3;
+                out.imm = if j14 != 0 {
+                    0u32.wrapping_sub(delta)
+                } else {
+                    delta
+                };
+                out.aux = (if j14 != 0 { 1 } else { 2 }) | amr_flag_for_slot(ptr);
+                return true;
+            }
             if !is_dw && (j10 == 0 || j11 != 0) {
                 let (kind, scale): (usize, u32) = if sz == 0 {
                     (0, 2)
@@ -903,6 +929,93 @@ pub(crate) fn compile_op(
                 };
                 return true;
             }
+            if j3 == 1 && br == 0 && j10 == 1 {
+                const SH_TBL: [u32; 8] = [16, 1, 2, 3, 4, 5, 6, 8];
+                out.src2 = creg3(xside, rs, (hw >> 7) & 7);
+                out.dst = creg3(s, rs, (hw >> 4) & 7);
+                out.imm = SH_TBL[((hw >> 13) & 7) as usize];
+                out.op = if j11 != 0 {
+                    C674xOpKind::ShrRi as u8
+                } else {
+                    C674xOpKind::ShlRi as u8
+                };
+                return true;
+            }
+            if j3 == 0 && j4 == 1 {
+                let ucst8 = (((hw >> 5) & 3) << 5)
+                    | (((hw >> 10) & 1) << 7)
+                    | (((hw >> 11) & 3) << 3)
+                    | ((hw >> 13) & 7);
+                out.dst = creg3(s, rs, (hw >> 7) & 7);
+                out.imm = ucst8;
+                out.op = C674xOpKind::Mvk as u8;
+                return true;
+            }
+            if j3 == 0 && j4 == 0 {
+                let j6 = (hw >> 6) & 1;
+                let op = (j6 << 1) | j5;
+                let r97 = creg3(s, rs, (hw >> 7) & 7);
+                if j10 == 1 {
+                    if op < 3 && (op < 2 || sat == 0) {
+                        let sh = (((hw >> 11) & 3) << 3) | ((hw >> 13) & 7);
+                        out.dst = r97;
+                        out.src2 = r97;
+                        out.imm = sh;
+                        out.op = match op {
+                            0 => C674xOpKind::ShlRi as u8,
+                            1 => C674xOpKind::ShrRi as u8,
+                            _ => C674xOpKind::ShruRi as u8,
+                        };
+                        return true;
+                    }
+                } else if op == 3 {
+                    let dst = creg3(s, rs, (hw >> 13) & 7);
+                    let sub = (t << 1) | j11;
+                    out.dst = dst;
+                    out.src2 = r97;
+                    match sub {
+                        0 => {
+                            out.op = C674xOpKind::ExtI as u8;
+                            out.src1 = 16;
+                            out.aux = 16;
+                        }
+                        1 => {
+                            out.op = C674xOpKind::ExtI as u8;
+                            out.src1 = 24;
+                            out.aux = 24;
+                        }
+                        2 => {
+                            out.op = C674xOpKind::AndRi as u8;
+                            out.imm = 0xffff;
+                        }
+                        _ => {
+                            out.op = C674xOpKind::AndRi as u8;
+                            out.imm = 0xff;
+                        }
+                    }
+                    return true;
+                } else {
+                    let bit = (((hw >> 11) & 3) << 3) | ((hw >> 13) & 7);
+                    if op == 0 {
+                        out.dst = if s != 0 { reg_b(0) } else { reg_a(0) };
+                        out.src2 = r97;
+                        out.src1 = bit as u8;
+                        out.aux = 31;
+                        out.op = C674xOpKind::ExtuI as u8;
+                    } else if op == 1 {
+                        out.dst = r97;
+                        out.src2 = r97;
+                        out.imm = 1u32 << bit;
+                        out.op = C674xOpKind::OrRi as u8;
+                    } else {
+                        out.dst = r97;
+                        out.src2 = r97;
+                        out.imm = !(1u32 << bit);
+                        out.op = C674xOpKind::AndRi as u8;
+                    }
+                    return true;
+                }
+            }
         }
         // Compact low2 == 3
         if low2 == 3 {
@@ -992,11 +1105,22 @@ pub(crate) fn compile_op(
                     out.op = C674xOpKind::Mvk as u8;
                     return true;
                 }
-                if u == 0 && j10 == 0 && t == 0 {
+                if u == 0 && j10 == 0 {
                     out.src2 = creg3(s, rs, (hw >> 7) & 7);
                     out.dst = ((if s != 0 { 32 } else { 0 }) + j11) as u8;
-                    out.imm = (hw >> 13) & 7;
-                    out.op = C674xOpKind::CmpeqRi as u8;
+                    if t == 0 {
+                        out.imm = (hw >> 13) & 7;
+                        out.op = C674xOpKind::CmpeqRi as u8;
+                    } else {
+                        const CMP_OPS: [u8; 4] = [
+                            C674xOpKind::CmpltRi as u8,
+                            C674xOpKind::CmpgtRi as u8,
+                            C674xOpKind::CmpltuRi as u8,
+                            C674xOpKind::CmpgtuRi as u8,
+                        ];
+                        out.imm = (hw >> 13) & 1;
+                        out.op = CMP_OPS[((hw >> 14) & 3) as usize];
+                    }
                     return true;
                 }
                 if u == 1 {
