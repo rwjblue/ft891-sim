@@ -109,25 +109,25 @@ For tests that need exact per-instruction control over `MAIN` without automated 
 Hosts the full Tri-MCU FT-891 (`MAIN` + `PANEL` + `TMS320C6746` with Cranelift JIT) at real-time 1.0x wall clock so external ham software (`WSJT-X`, `FLDIGI`, `JS8Call`, `Hamlib rigctl -m 1036`, `Ham2K HaLo`) plugs straight in over a real Unix virtual serial PTY (or TCP CAT) and full-duplex OS audio (`CoreAudio` / `ALSA` / `WASAPI`, including `BlackHole` / VB-Cable).
 
 ```sh
-# Boot directly from Yaesu's official firmware ZIP with virtual PTY CAT + live terminal LCD
-cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+# Boot directly from Yaesu's official firmware ZIP with virtual PTY CAT + live terminal LCD + OS audio
+cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
   --pty-link /tmp/ft891-cat \
   --fram ~/.local/share/ft891-rig.fram
 
 # Route audio through BlackHole for WSJT-X / FLDIGI and feed a real stereo SDR I/Q capture
-cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
   --audio-out BlackHole --audio-in BlackHole \
   --iq-wav ~/SDRSharp_20261224_14074000Hz_IQ.wav
 
 # Tune live HF airwaves from a KiwiSDR (auto-retunes KiwiSDR as you spin the FT-891 VFO)
-cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
   --kiwisdr kiwisdr.example.org:8073
 ```
 
-Run `ft891-rig --list-audio` to inspect available OS output/input devices. On Linux, building with the default `audio` feature requires `libasound2-dev` and `pkg-config` (or pass `--no-default-features` for headless/CAT-only builds).
+Run `cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- --list-audio` to inspect available OS output/input devices. Omit `--features audio` for zero-system-dependency headless/CAT-only builds (on Linux, `--features audio` requires `libasound2-dev` and `pkg-config`).
 
 ### `h8sx-elf-run` — Standalone H8SX/1653 ELF runner
 

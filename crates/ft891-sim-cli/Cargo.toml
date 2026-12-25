@@ -26,7 +26,7 @@ name = "ft891-rig"
 path = "src/bin/ft891_rig.rs"
 
 [features]
-default = ["audio"]
+default = []
 audio = ["dep:cpal"]
 
 [dependencies]

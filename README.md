@@ -68,11 +68,11 @@ Build and run the native CLI tools directly with Cargo:
 
 ```sh
 # Launch the live real-time FT-891 Station Bridge (virtual PTY CAT + OS audio + terminal LCD)
-cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip path/to/FT-891_Firmware_Update_2022_12.zip --pty-link /tmp/ft891-cat
 
 # Connect to a live KiwiSDR over WebSocket (auto-follows the FT-891 VFO) or play a stereo SDR I/Q WAV
-cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+cargo run --release -p ft891-sim-cli --features audio --bin ft891-rig -- \
   --zip path/to/FT-891_Firmware_Update_2022_12.zip --kiwisdr host.example:8073
 
 # Execute a standalone H8SX ELF binary (with optional strict write checks and NDJSON observer)
