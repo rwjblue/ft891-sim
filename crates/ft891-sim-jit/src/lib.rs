@@ -476,7 +476,10 @@ mod native_impl {
 
             let guard_overlaps = cpu.guard_pc_count != 0
                 && cpu.guard_pc_max >= range.min_pc
-                && cpu.guard_pc_min <= range.max_pc;
+                && cpu.guard_pc_min <= range.max_pc
+                && cpu.guard_pcs[..usize::from(cpu.guard_pc_count)]
+                    .iter()
+                    .any(|&g| g >= range.min_pc && g <= range.max_pc);
             let watch_overlaps = cpu.watch_pc_hit == 0
                 && cpu.watch_pc != 0
                 && cpu.watch_pc >= range.min_pc

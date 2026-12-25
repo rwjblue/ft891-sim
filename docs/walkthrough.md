@@ -104,6 +104,31 @@ For tests that need exact per-instruction control over `MAIN` without automated 
 
 ## 2. Running the Native CLI Tools (`ft891-sim-cli`)
 
+### `ft891-rig` — Real-time FT-891 Station Bridge (PTY/TCP CAT + OS Audio + I/Q + KiwiSDR)
+
+Hosts the full Tri-MCU FT-891 (`MAIN` + `PANEL` + `TMS320C6746` with Cranelift JIT) at real-time 1.0x wall clock so external ham software (`WSJT-X`, `FLDIGI`, `JS8Call`, `Hamlib rigctl -m 1036`, `Ham2K HaLo`) plugs straight in over a real Unix virtual serial PTY (or TCP CAT) and full-duplex OS audio (`CoreAudio` / `ALSA` / `WASAPI`, including `BlackHole` / VB-Cable).
+
+```sh
+# Boot directly from Yaesu's official firmware ZIP with virtual PTY CAT + live terminal LCD
+cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+  --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
+  --pty-link /tmp/ft891-cat \
+  --fram ~/.local/share/ft891-rig.fram
+
+# Route audio through BlackHole for WSJT-X / FLDIGI and feed a real stereo SDR I/Q capture
+cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+  --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
+  --audio-out BlackHole --audio-in BlackHole \
+  --iq-wav ~/SDRSharp_20261224_14074000Hz_IQ.wav
+
+# Tune live HF airwaves from a KiwiSDR (auto-retunes KiwiSDR as you spin the FT-891 VFO)
+cargo run --release -p ft891-sim-cli --bin ft891-rig -- \
+  --zip ~/Downloads/FT-891_Firmware_Update_2022_12.zip \
+  --kiwisdr kiwisdr.example.org:8073
+```
+
+Run `ft891-rig --list-audio` to inspect available OS output/input devices. On Linux, building with the default `audio` feature requires `libasound2-dev` and `pkg-config` (or pass `--no-default-features` for headless/CAT-only builds).
+
 ### `h8sx-elf-run` — Standalone H8SX/1653 ELF runner
 
 Loads an `ELF32-H8300` binary into a flat 16 MiB 24-bit address space, handles magic syscall `0xc7` (`write` to stdout/stderr), and interprets `SLEEP` with `R1 = 0xdead`, `R2 = 0xbeef` as `exit(R0)`.

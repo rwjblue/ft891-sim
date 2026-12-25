@@ -32,7 +32,7 @@
                                 (libft891sim)             (ft891sim.node) (ft891.n1rwj.com/simulator)
                                        │
                                 ft891-sim-cli
-                         (h8sx-elf-run, c674x-*)
+                    (ft891-rig, h8sx-elf-run, c674x-*)
 ```
 
 ## 1. Dual-MCU Board (`H8SX/1653` MAIN + PANEL)
@@ -75,6 +75,7 @@ Attaching a `DspBoard` via `Board::attach_dsp` / `load_dsp_bin` / `load_dsp_dat`
 
 - **Execution observer (`observer` Cargo feature, on by default):** Attaches per-CPU `H8sxObserver` watch rules (PC, RAM, MMIO, stack floor, call/return/branch/IRQ edges) and `Fram` transaction tracing without overhead when compiled out (`--no-default-features`).
 - **Fixed-size snapshots (`ft891-sim-session::snapshot`):** Deterministic little-endian binary snapshots (`FT891SN2` magic) keeping `MAIN` flash, `PANEL` flash, and contiguous `MAIN` RAM + extended I/O + I/O banks at compile-time offsets so checkpoint verification and fast rollback work in constant time across both `ft891-sim-ffi` and `ft891-sim-napi`.
+- **Native real-time station bridge (`ft891-sim-cli::ft891-rig`):** Runs the full Tri-MCU board (`Board` + `DspBoard` + `DspAudioEngine` + `C674xJit`, or fast Dual-MCU `--no-dsp`) directly from local Yaesu `.zip`/`.sfl`/`.bin`/`.dat` firmware with optional 32 KiB FRAM persistence. Bridges `Board::cat_write`/`cat_read` to a raw Unix PTY (`openpty`, optional `--pty-link`) and/or TCP CAT server (`--tcp-cat`), bridges `DspAudioEngine`'s 48 kHz rings to full-duplex OS audio (`cpal` CoreAudio/ALSA/WASAPI behind the default `audio` feature), feeds RF from the unified virtual HF band, looping stereo SDR I/Q `.wav` files (`auxi`/filename center-frequency detection), or a pure-Rust RFC 6455 `KiwiSDR` WebSocket client (`mod=iq` auto-following the FT-891 VFO), and renders the live 160×48 LCD in Unicode half-blocks with non-blocking terminal controls.
 
 ## 5. Scope & Intentional Boundaries
 
