@@ -41,7 +41,7 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"F891SNAP";
 ///
 /// Bump whenever serialized fields or semantics change so stale cached snapshots
 /// are rejected cleanly.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
 /// Upper bound (in bytes) for a single-slot Tri-MCU snapshot blob.
 pub const SNAPSHOT_MAX_BYTES: usize = 512 * 1024;
@@ -1311,6 +1311,7 @@ fn write_c674x_cpu(w: &mut Writer<'_>, cpu: &C674xCpu) -> Result<(), SnapshotErr
         let cnt = usize::from(slot.count).min(WB_SLOT_CAP);
         w.put_u8(cnt as u8)?;
         w.put_u8(slot.has_slow)?;
+        w.put_u16(slot.port_mask)?;
         for i in 0..cnt {
             w.put_u8(slot.reg[i])?;
             w.put_u32(slot.val[i])?;
@@ -1467,6 +1468,7 @@ fn read_c674x_cpu(r: &mut Reader<'_>, mut dst: Option<&mut C674xCpu>) -> Result<
     for slot_idx in 0..WB_RING_SIZE {
         let cnt = r.read_u8()?;
         let has_slow = r.read_u8()?;
+        let port_mask = r.read_u16()?;
         if usize::from(cnt) > WB_SLOT_CAP {
             return Err(SnapshotError::InvalidData);
         }
@@ -1474,6 +1476,7 @@ fn read_c674x_cpu(r: &mut Reader<'_>, mut dst: Option<&mut C674xCpu>) -> Result<
             cpu.wb[slot_idx] = C674xWbSlot::default();
             cpu.wb[slot_idx].count = cnt;
             cpu.wb[slot_idx].has_slow = has_slow;
+            cpu.wb[slot_idx].port_mask = if cnt == 0 { 0 } else { port_mask };
         }
         for i in 0..usize::from(cnt) {
             let reg = r.read_u8()?;
@@ -2853,6 +2856,60 @@ mod tests {
         assert_eq!(
             restored.import_snapshot(&bad_cold),
             Err(SnapshotError::InvalidData)
+        );
+    }
+
+    #[test]
+    fn dsp_snapshot_preserves_inflight_write_port_mask() {
+        use crate::c674x::C674xStatus;
+
+        let (main_rom, panel_rom) = build_synthetic_roms();
+        // Program:
+        //   i+0: INTSP.L2 B4, B5 (retires at i+4 on .L2)
+        //   i+1: NOP 1
+        //   i+2: NOP 1
+        //   i+3: ADD.L2 1, B6, B7 (retires at i+4 on .L2 -> FaultPipeline)
+        let words: [u32; 5] = [
+            (5 << 23) | (4 << 18) | 0x0958 | 2,             // INTSP.L2 B4, B5
+            0x0000_0000,                                    // NOP 1
+            0x0000_0000,                                    // NOP 1
+            (7 << 23) | (6 << 18) | (1 << 13) | 0x0058 | 2, // ADD.L2 1, B6, B7
+            0x0000_8000,                                    // NOP 5
+        ];
+        let mut l2_prog = [0u8; 20];
+        for (i, w) in words.iter().enumerate() {
+            l2_prog[i * 4..(i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+        }
+
+        let mut orig = Box::new(Board::new());
+        orig.load_main_flash(&main_rom[..]);
+        orig.load_panel_flash(&panel_rom[..]);
+        orig.attach_dsp(DspBoard::new_boxed());
+        assert!(orig.load_dsp_bin(&l2_prog, DSP_L2_BASE));
+        orig.reset();
+        orig.dsp_in_reset = false;
+
+        // Execute 2 cycles (i+0 INTSP.L2 and i+1 NOP 1) so INTSP writeback is in flight.
+        assert_eq!(
+            orig.dsp.as_deref_mut().expect("dsp").step_cycles(2),
+            C674xStatus::Ok
+        );
+        let snap = orig
+            .export_snapshot()
+            .expect("export mid-flight dsp snapshot");
+
+        let mut restored = Box::new(Board::new());
+        restored.load_main_flash(&main_rom[..]);
+        restored.load_panel_flash(&panel_rom[..]);
+        restored.attach_dsp(DspBoard::new_boxed());
+        restored
+            .import_snapshot(&snap)
+            .expect("import mid-flight dsp snapshot");
+
+        // Stepping through i+2 and i+3 must still fault with FaultPipeline on restored board.
+        assert_eq!(
+            restored.dsp.as_deref_mut().expect("dsp").step_cycles(4),
+            C674xStatus::FaultPipeline
         );
     }
 }

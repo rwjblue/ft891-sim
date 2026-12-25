@@ -991,12 +991,13 @@ fn test_jit_repr_c_layout_and_wasm_offsets() {
     assert!(offset_of!(C674xCpu, breakpoint_pc) > offset_of!(C674xCpu, stop_on_breakpoint));
     assert!(offset_of!(C674xCpu, run_limit) > offset_of!(C674xCpu, breakpoint_pc));
     assert!(offset_of!(C674xCpu, wb) > offset_of!(C674xCpu, run_limit));
-    assert!(size_of::<C674xWbSlot>() > 0);
+    assert_eq!(size_of::<C674xWbSlot>(), 220);
     assert_eq!(offset_of!(C674xWbSlot, reg), 0);
     assert!(offset_of!(C674xWbSlot, val) >= 24);
     assert!(offset_of!(C674xWbSlot, mask) > offset_of!(C674xWbSlot, val));
     assert!(offset_of!(C674xWbSlot, count) > offset_of!(C674xWbSlot, mask));
     assert!(offset_of!(C674xWbSlot, has_slow) > offset_of!(C674xWbSlot, count));
+    assert!(offset_of!(C674xWbSlot, port_mask) > offset_of!(C674xWbSlot, has_slow));
     assert!(offset_of!(C674xCpu, wb_mask) > offset_of!(C674xCpu, wb));
     assert!(offset_of!(C674xCpu, wb_slow_mask) > offset_of!(C674xCpu, wb_mask));
     assert!(offset_of!(C674xCpu, total_pending_wb) > offset_of!(C674xCpu, wb_slow_mask));
@@ -1271,4 +1272,357 @@ fn test_schedule_or_ctrl_preserves_delayed_sticky_flag_across_subsequent_mvc_cle
     cpu.cycle = 4;
     cpu.commit_writebacks();
     assert_eq!(cpu.ctrl[C674xCtrlReg::Fadcr.idx()], 0x80);
+}
+
+// ---- Tests: SPRUFE8B Functional-Unit Write-Port & WAW Structural Hazards ----
+
+fn enc_add_l_ri(scst5: i32, src2: u32, dst: u32, side: u32, x: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | (((scst5 as u32) & 31) << 13)
+        | ((x & 1) << 12)
+        | 0x0058
+        | ((side & 1) << 1)
+        | u32::from(p)
+}
+
+fn enc_add_s_ri(scst5: i32, src2: u32, dst: u32, side: u32, x: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | (((scst5 as u32) & 31) << 13)
+        | ((x & 1) << 12)
+        | 0x01a0
+        | ((side & 1) << 1)
+        | u32::from(p)
+}
+
+fn enc_add_d_ri(ucst5: u32, src2: u32, dst: u32, side: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | ((ucst5 & 31) << 13)
+        | 0x0940
+        | ((side & 1) << 1)
+        | u32::from(p)
+}
+
+fn enc_intsp_l(src2: u32, dst: u32, side: u32, x: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | ((x & 1) << 12)
+        | 0x0958
+        | ((side & 1) << 1)
+        | u32::from(p)
+}
+
+fn enc_cmpeq_l_rr(src1: u32, src2: u32, dst: u32, side: u32, x: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | ((src1 & 31) << 13)
+        | ((x & 1) << 12)
+        | 0x0a78
+        | ((side & 1) << 1)
+        | u32::from(p)
+}
+
+fn enc_mpysp_m(src1: u32, src2: u32, dst: u32, side: u32, x: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((src2 & 31) << 18)
+        | ((src1 & 31) << 13)
+        | ((x & 1) << 12)
+        | 0x0e00
+        | ((side & 1) << 1)
+        | u32::from(p)
+}
+
+fn enc_lddw_d(base: u32, ucst5: u32, dst: u32, y: u32, s: u32, p: bool) -> u32 {
+    ((dst & 31) << 23)
+        | ((base & 31) << 18)
+        | ((ucst5 & 31) << 13)
+        | (1 << 9)
+        | (1 << 8)
+        | ((y & 1) << 7)
+        | 0x64
+        | ((s & 1) << 1)
+        | u32::from(p)
+}
+
+#[test]
+fn test_write_port_hazard_l_unit_intsp_collisions() {
+    for cached in [false, true] {
+        // 1) .L2 4-cycle INTSP at i+0 + i+3 1-cycle ADD.L2 targeting different regs -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_intsp_l(4, 5, 1, 0, false)); // i+0: INTSP.L2 B4, B5 (retires i+4)
+        bus.put_u32(0x04, enc_nop(2, false)); // i+1, i+2
+        bus.put_u32(0x08, enc_add_l_ri(1, 6, 7, 1, 0, false)); // i+3: ADD.L2 1, B6, B7 (retires i+4)
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_b(4))] = 42;
+        cpu.gpr[usize::from(reg_b(6))] = 10;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::FaultPipeline);
+
+        // 2) .L1 4-cycle INTSP at i+0 + i+3 1-cycle CMPEQ.L1 targeting different regs -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_intsp_l(4, 5, 0, 0, false)); // i+0: INTSP.L1 A4, A5 (retires i+4)
+        bus.put_u32(0x04, enc_nop(2, false)); // i+1, i+2
+        bus.put_u32(0x08, enc_cmpeq_l_rr(6, 7, 0, 0, 0, false)); // i+3: CMPEQ.L1 A6, A7, A0 (retires i+4)
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = 7;
+        cpu.gpr[usize::from(reg_a(6))] = 3;
+        cpu.gpr[usize::from(reg_a(7))] = 3;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::FaultPipeline);
+
+        // 3) .L2 4-cycle INTSP at i+0 + i+3 1-cycle ADD.L1 (different unit) -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_intsp_l(4, 5, 1, 0, false)); // i+0: INTSP.L2 B4, B5 (retires i+4 on .L2)
+        bus.put_u32(0x04, enc_nop(2, false)); // i+1, i+2
+        bus.put_u32(0x08, enc_add_l_ri(1, 6, 7, 0, 0, false)); // i+3: ADD.L1 1, A6, A7 (retires i+4 on .L1)
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_b(4))] = 42;
+        cpu.gpr[usize::from(reg_a(6))] = 10;
+        assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_b(5))], 42.0f32.to_bits());
+        assert_eq!(cpu.gpr[usize::from(reg_a(7))], 11);
+
+        // 4) .L2 4-cycle INTSP at i+0 + i+1 & i+2 1-cycle ADD.L2 -> succeeds (retire i+2, i+3 vs i+4)
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_intsp_l(4, 5, 1, 0, false)); // i+0: retires i+4
+        bus.put_u32(0x04, enc_add_l_ri(1, 6, 6, 1, 0, false)); // i+1: retires i+2
+        bus.put_u32(0x08, enc_add_l_ri(2, 6, 7, 1, 0, false)); // i+2: retires i+3
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_b(4))] = 12;
+        cpu.gpr[usize::from(reg_b(6))] = 10;
+        assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_b(5))], 12.0f32.to_bits());
+        assert_eq!(cpu.gpr[usize::from(reg_b(6))], 11);
+        assert_eq!(cpu.gpr[usize::from(reg_b(7))], 13);
+    }
+}
+
+#[test]
+fn test_write_port_hazard_m_unit_mpysp_and_mpy() {
+    for cached in [false, true] {
+        // .M1 4-cycle MPYSP at i+0 + i+2 2-cycle MPY on same .M1 -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_mpysp_m(4, 5, 6, 0, 0, false)); // i+0: retires i+4 on .M1
+        bus.put_u32(0x04, enc_nop(1, false)); // i+1
+        bus.put_u32(0x08, enc_mpy_m(7, 8, 9, 0, 0, false)); // i+2: retires i+4 on .M1
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = 2.0f32.to_bits();
+        cpu.gpr[usize::from(reg_a(5))] = 3.0f32.to_bits();
+        cpu.gpr[usize::from(reg_a(7))] = 5;
+        cpu.gpr[usize::from(reg_a(8))] = 6;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::FaultPipeline);
+
+        // .M1 4-cycle MPYSP at i+0 + i+2 2-cycle MPY on .M2 (different unit) -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_mpysp_m(4, 5, 6, 0, 0, false)); // i+0: retires i+4 on .M1
+        bus.put_u32(0x04, enc_nop(1, false)); // i+1
+        bus.put_u32(0x08, enc_mpy_m(7, 8, 9, 1, 0, false)); // i+2: retires i+4 on .M2
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = 2.0f32.to_bits();
+        cpu.gpr[usize::from(reg_a(5))] = 3.0f32.to_bits();
+        cpu.gpr[usize::from(reg_b(7))] = 5;
+        cpu.gpr[usize::from(reg_b(8))] = 6;
+        assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_a(6))], 6.0f32.to_bits());
+        assert_eq!(cpu.gpr[usize::from(reg_b(9))], 30);
+    }
+}
+
+#[test]
+fn test_write_port_load_t1_t2_separate_from_d_alu() {
+    for cached in [false, true] {
+        // 1) LDW.D1T1 at i+0 (retires i+5 on T1) + i+4 1-cycle ADD.D1 (retires i+5 on .D1) -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x200, 0x1234_5678);
+        bus.put_u32(0x00, enc_ldw_d(4, 0, 5, 0, 0, false)); // i+0: LDW.D1T1 *A4[0], A5
+        bus.put_u32(0x04, enc_nop(3, false)); // i+1, i+2, i+3
+        bus.put_u32(0x08, enc_add_d_ri(7, 6, 8, 0, false)); // i+4: ADD.D1 A6, 7, A8
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = L2_BASE + 0x200;
+        cpu.gpr[usize::from(reg_a(6))] = 100;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_a(5))], 0x1234_5678);
+        assert_eq!(cpu.gpr[usize::from(reg_a(8))], 107);
+
+        // 2) LDDW.D1T1 64-bit pair at i+0 (retires i+5 on T1) + i+4 ADD.D1 -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x200, 0xaaaa_0001);
+        bus.put_u32(0x204, 0xbbbb_0002);
+        bus.put_u32(0x00, enc_lddw_d(4, 0, 6, 0, 0, false)); // i+0: LDDW.D1T1 *A4[0], A7:A6
+        bus.put_u32(0x04, enc_nop(3, false)); // i+1..i+3
+        bus.put_u32(0x08, enc_add_d_ri(3, 8, 9, 0, false)); // i+4: ADD.D1 A8, 3, A9
+        bus.put_u32(0x0c, enc_nop(5, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = L2_BASE + 0x200;
+        cpu.gpr[usize::from(reg_a(8))] = 20;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_a(6))], 0xaaaa_0001);
+        assert_eq!(cpu.gpr[usize::from(reg_a(7))], 0xbbbb_0002);
+        assert_eq!(cpu.gpr[usize::from(reg_a(9))], 23);
+
+        // 3) Parallel LDW.D1T1 -> A5 || LDW.D2T2 -> B5 (T1 + T2) -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x200, 0x1111_2222);
+        bus.put_u32(0x204, 0x3333_4444);
+        bus.put_u32(0x00, enc_ldw_d(4, 0, 5, 0, 0, true)); // LDW.D1T1 *A4[0], A5 ||
+        bus.put_u32(0x04, enc_ldw_d(4, 1, 5, 1, 1, false)); // LDW.D2T2 *B4[1], B5
+        bus.put_u32(0x08, enc_nop(6, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = L2_BASE + 0x200;
+        cpu.gpr[usize::from(reg_b(4))] = L2_BASE + 0x200;
+        assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_a(5))], 0x1111_2222);
+        assert_eq!(cpu.gpr[usize::from(reg_b(5))], 0x3333_4444);
+
+        // 4) Parallel LDW.D1T1 -> A5 || LDW.D2T1 -> A6 (both T1) -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x200, 0x1111_2222);
+        bus.put_u32(0x204, 0x3333_4444);
+        bus.put_u32(0x00, enc_ldw_d(4, 0, 5, 0, 0, true)); // LDW.D1T1 *A4[0], A5 ||
+        bus.put_u32(0x04, enc_ldw_d(4, 1, 6, 1, 0, false)); // LDW.D2T1 *B4[1], A6
+        bus.put_u32(0x08, enc_nop(6, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = L2_BASE + 0x200;
+        cpu.gpr[usize::from(reg_b(4))] = L2_BASE + 0x200;
+        assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::FaultPipeline);
+    }
+}
+
+#[test]
+fn test_write_port_dp_split_cycle_and_waw() {
+    let adddp_l1 = (4 << 23) | (2 << 18) | 0x0318; // ADDDP.L1 A1:A0, A3:A2, A5:A4 (retires +6, +7 on .L1)
+
+    for cached in [false, true] {
+        // 1) ADDDP.L1 at i+0 + ADD.L1 at i+5 (collides with lo write at i+6) -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, adddp_l1);
+        bus.put_u32(0x04, enc_nop(4, false)); // i+1..i+4
+        bus.put_u32(0x08, enc_add_l_ri(1, 6, 7, 0, 0, false)); // i+5 -> retires i+6 on .L1
+        bus.put_u32(0x0c, enc_nop(4, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(1))] = 0x3ff8_0000;
+        cpu.gpr[usize::from(reg_a(3))] = 0x4002_0000;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::FaultPipeline);
+
+        // 2) ADDDP.L1 at i+0 + ADD.L1 at i+6 (collides with hi write at i+7) -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, adddp_l1);
+        bus.put_u32(0x04, enc_nop(5, false)); // i+1..i+5
+        bus.put_u32(0x08, enc_add_l_ri(1, 6, 7, 0, 0, false)); // i+6 -> retires i+7 on .L1
+        bus.put_u32(0x0c, enc_nop(4, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(1))] = 0x3ff8_0000;
+        cpu.gpr[usize::from(reg_a(3))] = 0x4002_0000;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::FaultPipeline);
+
+        // 3) ADDDP.L1 at i+0 + ADD.S1 at i+5 and i+6 (different unit) -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, adddp_l1);
+        bus.put_u32(0x04, enc_nop(4, false)); // i+1..i+4
+        bus.put_u32(0x08, enc_add_s_ri(1, 6, 6, 0, 0, false)); // i+5 on .S1
+        bus.put_u32(0x0c, enc_add_s_ri(2, 6, 7, 0, 0, false)); // i+6 on .S1
+        bus.put_u32(0x10, enc_nop(4, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(1))] = 0x3ff8_0000; // 1.5
+        cpu.gpr[usize::from(reg_a(3))] = 0x4002_0000; // 2.25 -> sum = 3.75 (0x400e_0000)
+        cpu.gpr[usize::from(reg_a(6))] = 10;
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::Ok);
+        cpu.drain_pipeline(&mut bus);
+        assert_eq!(cpu.gpr[usize::from(reg_a(5))], 0x400e_0000);
+        assert_eq!(cpu.gpr[usize::from(reg_a(6))], 11);
+        assert_eq!(cpu.gpr[usize::from(reg_a(7))], 13);
+
+        // 4) Cross-unit same-cycle WAW: INTSP.L1 -> A5 at i+0 + ADD.S1 -> A5 at i+3 -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_intsp_l(4, 5, 0, 0, false)); // retires i+4 -> A5
+        bus.put_u32(0x04, enc_nop(2, false));
+        bus.put_u32(0x08, enc_add_s_ri(1, 6, 5, 0, 0, false)); // retires i+4 -> A5
+        bus.put_u32(0x0c, enc_nop(4, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(4))] = 5;
+        cpu.gpr[usize::from(reg_a(6))] = 9;
+        assert_eq!(cpu.run_cycles(&mut bus, 10), C674xStatus::FaultPipeline);
+
+        // 5) Same-packet E1 WAW: ADD.L1 -> A5 || ADD.S1 -> A5 -> FaultPipeline
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        bus.put_u32(0x00, enc_add_l_ri(1, 4, 5, 0, 0, true));
+        bus.put_u32(0x04, enc_add_s_ri(2, 4, 5, 0, 0, false));
+        bus.put_u32(0x08, enc_nop(4, false));
+        cpu.pc = L2_BASE;
+        assert_eq!(cpu.run_cycles(&mut bus, 6), C674xStatus::FaultPipeline);
+
+        // 6) Same-packet mutually-exclusive predicated E1 writes to A5 -> succeeds
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        // [A1] (creg=4, z=0) ADD.L1 1, A4, A5 || [!A1] (creg=4, z=1) ADD.S1 2, A4, A5
+        bus.put_u32(0x00, (4 << 29) | enc_add_l_ri(1, 4, 5, 0, 0, true));
+        bus.put_u32(
+            0x04,
+            (4 << 29) | (1 << 28) | enc_add_s_ri(2, 4, 5, 0, 0, false),
+        );
+        bus.put_u32(0x08, enc_nop(4, false));
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(1))] = 0;
+        cpu.gpr[usize::from(reg_a(4))] = 10;
+        assert_eq!(cpu.run_cycles(&mut bus, 6), C674xStatus::Ok);
+        assert_eq!(cpu.gpr[usize::from(reg_a(5))], 12);
+    }
+}
+
+#[test]
+fn test_sploopw_two_stage_terminates_without_epilog() {
+    // 2-stage SPLOOPW (ii=2, dynlen=4):
+    //   Stage 0 (cycles 0..1): [A0] ADD.S1 1, A1, A1 ; NOP
+    //   Stage 1 (cycles 2..3): ADD.L1 -1, A0, A0 ; ADD.D1 A2, 10, A2 || SPKERNEL 0, 0
+    // Post-loop immediately executes ADD.L1 1, A3, A3 (uses .L1 right away!).
+    // With A0=2:
+    //   t=0..1 (iter0 stg0): A1=1, A0 still 2 (checked at t=1 -> true)
+    //   t=2..3 (iter0 stg1, iter1 stg0): A1=2, A0=1, A2=10 (checked at t=3 -> true)
+    //   t=4..5 (iter1 stg1, iter2 stg0): A1=3, A0=0, A2=20 (checked at t=5 -> false, exits!)
+    // Because SPLOOPW has no epilog, iter2 MUST NOT run Stage 1 (A2 stays 20, not 30),
+    // and post-loop ADD.L1 runs at t=6 with zero write-port collision.
+    for cached in [false, true] {
+        let (mut cpu, mut bus) = new_cpu_and_bus(cached);
+        let mut pc = 0u32;
+        bus.put_u32(pc, enc_sploopw(2, 6, 0, false)); // [A0] SPLOOPW 2
+        pc += 4;
+        bus.put_u32(pc, (6 << 29) | enc_add_s_ri(1, 1, 1, 0, 0, false)); // cycle 0: [A0] ADD.S1 1, A1, A1
+        pc += 4;
+        bus.put_u32(pc, enc_nop(1, false)); // cycle 1
+        pc += 4;
+        bus.put_u32(pc, enc_add_l_ri(-1, 0, 0, 0, 0, false)); // cycle 2: ADD.L1 -1, A0, A0
+        pc += 4;
+        bus.put_u32(pc, enc_add_d_ri(10, 2, 2, 0, true)); // cycle 3: ADD.D1 A2, 10, A2 ||
+        pc += 4;
+        bus.put_u32(pc, enc_spkernel(0, false)); // SPKERNEL 0, 0
+        pc += 4;
+        bus.put_u32(pc, enc_add_l_ri(1, 3, 3, 0, 0, false)); // post-loop: ADD.L1 1, A3, A3
+        pc += 4;
+        bus.put_u32(pc, enc_nop(4, false));
+
+        cpu.pc = L2_BASE;
+        cpu.gpr[usize::from(reg_a(0))] = 2;
+        cpu.gpr[usize::from(reg_a(1))] = 0;
+        cpu.gpr[usize::from(reg_a(2))] = 0;
+        cpu.gpr[usize::from(reg_a(3))] = 7;
+
+        assert_eq!(cpu.run_cycles(&mut bus, 12), C674xStatus::Ok);
+        assert_eq!(cpu.loop_state.active, 0);
+        assert_eq!(cpu.gpr[usize::from(reg_a(0))], 0);
+        assert_eq!(cpu.gpr[usize::from(reg_a(1))], 3);
+        assert_eq!(cpu.gpr[usize::from(reg_a(2))], 20);
+        assert_eq!(cpu.gpr[usize::from(reg_a(3))], 8);
+    }
 }

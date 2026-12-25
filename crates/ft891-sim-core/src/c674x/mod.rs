@@ -25,7 +25,7 @@ pub use types::{
     L2_HW_COUNT, LOOP_COLD_CAP, LOOP_MAX_CYC, LOOP_MAX_II, LOOP_MAX_OPS, LOOP_STEADY_CAP,
     MAX_GUARD_PCS, OP_COUNT, OP_POOL_CAP, PKT_POOL_CAP, REG_PIPE_ILC, REG_PIPE_RILC,
     SPLOOP_CACHE_CAP, UNIT_D1, UNIT_D2, UNIT_L1, UNIT_L2, UNIT_M1, UNIT_M2, UNIT_S1, UNIT_S2,
-    WB_RING_MASK, WB_RING_SIZE, WB_SLOT_CAP, reg_a, reg_b,
+    WB_PORT_LD1, WB_PORT_LD2, WB_RING_MASK, WB_RING_SIZE, WB_SLOT_CAP, load_wb_port, reg_a, reg_b,
 };
 
 use alloc::boxed::Box;
@@ -35,7 +35,7 @@ use exec::{
     commit_e1_writes, commit_wb_fast, eval_pred, exec_cached_op_range, exec_insn16,
     exec_loop_steady_ops, execute_insn, execute_packet_at_pc, execute_packet_uncached,
     handle_cached_ctrl, run_deferred_evals, schedule_gpr_write, schedule_or_ctrl,
-    schedule_write_pair,
+    schedule_write_pair_port,
 };
 use fp::{fp_addsub_sp, fp_mpysp, fp_mpysp2dp, fp_round_dp_to_sp};
 use sploop::{
@@ -199,6 +199,7 @@ impl C674xCpu {
         for slot in &mut self.wb {
             slot.count = 0;
             slot.has_slow = 0;
+            slot.port_mask = 0;
         }
         self.wb_mask = 0;
         self.wb_slow_mask = 0;
@@ -484,6 +485,7 @@ impl C674xCpu {
         let l2_size = bus.l2_ram().len() as u32;
         let mut e1_reg = [0u8; 32];
         let mut e1_val = [0u32; 32];
+        let mut e1_port = [0u16; 32];
 
         self.bus_has_on_l2_write = usize::from(bus.has_on_l2_write());
         self.run_limit = cycle_limit;
@@ -583,22 +585,29 @@ impl C674xCpu {
                             cnt,
                             &mut e1_reg,
                             &mut e1_val,
+                            &mut e1_port,
                             &mut e1_n,
                         );
                         if self.status != C674xStatus::Ok as u8 {
                             return C674xStatus::from_u8(self.status);
                         }
                     }
-                    finish_loop_cycle_tail(self, &e1_reg, &e1_val, e1_n);
+                    finish_loop_cycle_tail(self, &e1_reg, &e1_val, &e1_port, e1_n);
+                    if self.status != C674xStatus::Ok as u8 {
+                        return C674xStatus::from_u8(self.status);
+                    }
                     self.cycle += 1;
                     self.active_cycles += 1;
                     continue;
                 }
-                step_loop_cycle_slow(self, bus, &mut e1_reg, &mut e1_val, &mut e1_n);
+                step_loop_cycle_slow(self, bus, &mut e1_reg, &mut e1_val, &mut e1_port, &mut e1_n);
                 if self.status != C674xStatus::Ok as u8 {
                     return C674xStatus::from_u8(self.status);
                 }
-                finish_loop_cycle_tail(self, &e1_reg, &e1_val, e1_n);
+                finish_loop_cycle_tail(self, &e1_reg, &e1_val, &e1_port, e1_n);
+                if self.status != C674xStatus::Ok as u8 {
+                    return C674xStatus::from_u8(self.status);
+                }
                 self.cycle += 1;
                 self.active_cycles += 1;
                 continue;
@@ -695,6 +704,7 @@ impl C674xCpu {
                             usize::from(cp.count),
                             &mut e1_reg,
                             &mut e1_val,
+                            &mut e1_port,
                             &mut e1_n,
                         );
                         if self.status != C674xStatus::Ok as u8 {
@@ -706,7 +716,10 @@ impl C674xCpu {
                             [usize::from(cp.cold_ctrl_idx)];
                         let ctrl_pred_ok = eval_pred(self, cci.pred_reg, cci.pred_inv, None);
                         if e1_n > 0 {
-                            commit_e1_writes(self, &e1_reg, &e1_val, e1_n);
+                            commit_e1_writes(self, &e1_reg, &e1_val, &e1_port, e1_n);
+                            if self.status != C674xStatus::Ok as u8 {
+                                return C674xStatus::from_u8(self.status);
+                            }
                         }
                         let st = handle_cached_ctrl(
                             self,
@@ -723,7 +736,10 @@ impl C674xCpu {
                         continue;
                     }
                     if e1_n > 0 {
-                        commit_e1_writes(self, &e1_reg, &e1_val, e1_n);
+                        commit_e1_writes(self, &e1_reg, &e1_val, &e1_port, e1_n);
+                        if self.status != C674xStatus::Ok as u8 {
+                            return C674xStatus::from_u8(self.status);
+                        }
                     }
                     self.pc = cp.next_pc;
                     if cp.span > 1 {
@@ -872,6 +888,45 @@ impl C674xCpu {
 
     /// Runtime helper: slow path for single-precision FP ops (`ADDSP`/`SUBSP`/`MPYSP`/`MPYSP2DP`/`SPDP`/`INTSP`).
     pub fn rt_fp_slow_sp(&mut self, op_kind: u8, a: u32, b: u32, dst: u8, aux: u8) {
+        let side2 = aux != 0;
+        let inferred_unit = match op_kind {
+            x if x == C674xOpKind::Mpysp as u8 || x == C674xOpKind::Mpysp2dp as u8 => {
+                if side2 {
+                    UNIT_M2
+                } else {
+                    UNIT_M1
+                }
+            }
+            x if x == C674xOpKind::Spdp as u8 => {
+                if side2 {
+                    UNIT_S2
+                } else {
+                    UNIT_S1
+                }
+            }
+            x if x == C674xOpKind::Intsp as u8 => {
+                if side2 {
+                    UNIT_L2
+                } else {
+                    UNIT_L1
+                }
+            }
+            _ => 0,
+        };
+        self.rt_fp_slow_sp_unit(op_kind, a, b, dst, aux, inferred_unit);
+    }
+
+    /// Runtime helper: slow path for single-precision FP ops with explicit functional-unit write port.
+    pub fn rt_fp_slow_sp_unit(
+        &mut self,
+        op_kind: u8,
+        a: u32,
+        b: u32,
+        dst: u8,
+        aux: u8,
+        unit_bit: u8,
+    ) {
+        let port = u16::from(unit_bit);
         let mut fl = 0u32;
         if op_kind == C674xOpKind::Addsp as u8 || op_kind == C674xOpKind::Subsp as u8 {
             let rm = (self.ctrl[C674xCtrlReg::Fadcr.idx()] >> (9 + u32::from(aux))) & 3;
@@ -883,17 +938,17 @@ impl C674xCpu {
                 false,
                 &mut fl,
             );
-            schedule_gpr_write(self, 4, dst, r);
+            schedule_gpr_write(self, 4, dst, r, port);
             schedule_or_ctrl(self, 4, C674xCtrlReg::Fadcr, fl << aux);
         } else if op_kind == C674xOpKind::Mpysp as u8 {
             let rm = (self.ctrl[C674xCtrlReg::Fmcr.idx()] >> (9 + u32::from(aux))) & 3;
             let r = fp_mpysp(a, b, rm, &mut fl);
-            schedule_gpr_write(self, 4, dst, r);
+            schedule_gpr_write(self, 4, dst, r, port);
             schedule_or_ctrl(self, 4, C674xCtrlReg::Fmcr, fl << aux);
         } else if op_kind == C674xOpKind::Mpysp2dp as u8 {
             let r = fp_mpysp2dp(a, b, &mut fl);
-            schedule_gpr_write(self, 4, dst, r as u32);
-            schedule_gpr_write(self, 5, dst + 1, (r >> 32) as u32);
+            schedule_gpr_write(self, 4, dst, r as u32, port);
+            schedule_gpr_write(self, 5, dst + 1, (r >> 32) as u32, port);
             schedule_or_ctrl(self, 4, C674xCtrlReg::Fmcr, fl << aux);
         } else if op_kind == C674xOpKind::Spdp as u8 {
             let exp = (b >> 23) & 0xff;
@@ -911,18 +966,19 @@ impl C674xCpu {
                 fl = 0x88;
                 u64::from(sign) << 32
             };
-            schedule_write_pair(self, 1, 2, dst, r);
+            schedule_write_pair_port(self, 1, 2, dst, r, port);
             schedule_or_ctrl(self, 1, C674xCtrlReg::Faucr, fl << aux);
         } else if op_kind == C674xOpKind::Intsp as u8 {
             let rm = (self.ctrl[C674xCtrlReg::Fadcr.idx()] >> (9 + u32::from(aux))) & 3;
             let r = fp_round_dp_to_sp(f64::from(b as i32), rm, &mut fl);
-            schedule_gpr_write(self, 4, dst, r);
+            schedule_gpr_write(self, 4, dst, r, port);
             schedule_or_ctrl(self, 4, C674xCtrlReg::Fadcr, fl << aux);
         }
     }
 
     /// Runtime helper: slow path for `DPSP` conversion.
     pub fn rt_fp_slow_dpsp(&mut self, raw: u64, dst: u8, aux: u8) {
+        let port = u16::from(if aux != 0 { UNIT_L2 } else { UNIT_L1 });
         let exp = ((raw >> 52) & 0x7ff) as u32;
         let frac = raw & 0x000f_ffff_ffff_ffff;
         let rm = (self.ctrl[C674xCtrlReg::Fadcr.idx()] >> (9 + u32::from(aux))) & 3;
@@ -946,7 +1002,7 @@ impl C674xCpu {
         } else {
             fp_round_dp_to_sp(f64::from_bits(raw), rm, &mut fl)
         };
-        schedule_gpr_write(self, 4, dst, r);
+        schedule_gpr_write(self, 4, dst, r, port);
         schedule_or_ctrl(self, 4, C674xCtrlReg::Fadcr, fl << aux);
     }
 
