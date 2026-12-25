@@ -117,7 +117,11 @@ impl Default for RigConfig {
             enable_pty: cfg!(unix),
             pty_link: None,
             tcp_cat: None,
-            audio_out: "default".to_string(),
+            audio_out: if cfg!(feature = "audio") {
+                "default".to_string()
+            } else {
+                "none".to_string()
+            },
             audio_in: "none".to_string(),
             list_audio: false,
             scene: AudioScene::HfBand,
@@ -273,9 +277,9 @@ CAT & AUDIO INTERFACES:
   --pty / --no-pty       Expose virtual Unix serial PTY (default: on on Unix)
   --pty-link <path>      Maintain a stable symlink to the allocated PTY device
   --tcp-cat <host:port>  Expose raw FT-891 CAT over TCP (e.g. 127.0.0.1:4532)
-  --audio-out <spec>     OS output device ('default', 'none', or substring; default: default)
-  --audio-in <spec>      OS input device ('default', 'none', or substring; default: none)
-  --list-audio           List available CoreAudio/ALSA/WASAPI devices and exit
+  --audio-out <spec>     OS output device ('default', 'none', or substring; requires --features audio)
+  --audio-in <spec>      OS input device ('default', 'none', or substring; requires --features audio)
+  --list-audio           List available CoreAudio/ALSA/WASAPI devices and exit (requires --features audio)
 
 RF INPUT SOURCES:
   --scene <name>         Virtual RF scene: hf (default), pileup, bench, off

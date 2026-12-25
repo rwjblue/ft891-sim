@@ -23,10 +23,12 @@ jobs:
       - run: cargo check --no-default-features -p ft891-sim-core
       - run: cargo check --no-default-features --features wasm-slim -p ft891-sim-core
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p ft891-sim-cli --features audio --all-targets -- -D warnings
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
       - run: cargo test --workspace
+      - run: cargo test -p ft891-sim-cli --features audio
       - name: Build and verify WASM indirect function table
         run: |
           mkdir -p dist
