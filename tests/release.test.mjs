@@ -127,6 +127,7 @@ test("prepare-release promotes Unreleased and bumps Cargo.toml + npm pins in a d
 
     // Ensure Unreleased has at least one entry even after a real release commit lands.
     const currentCl = readFileSync(path.join(work, "CHANGELOG.md"), "utf8");
+    const prevLatest = parseAndValidateChangelog(currentCl).releases[0].version;
     const seededCl = currentCl.replace(
       "## [Unreleased]\n",
       "## [Unreleased]\n\n### Added\n\n- Synthetic release test entry ([#999](https://github.com/rwjblue/ft891-sim/pull/999)).\n",
@@ -150,7 +151,7 @@ test("prepare-release promotes Unreleased and bumps Cargo.toml + npm pins in a d
     const extracted = extractReleaseNotes(nextCl, "9.8.7");
     assert.match(extracted, /Synthetic release test entry/);
     assert.doesNotMatch(extracted, /pull\/1\)/);
-    assert.match(extracted, /compare\/v0\.1\.0\.\.\.v9\.8\.7/);
+    assert.match(extracted, new RegExp(`compare/v${prevLatest.replace(/\./g, "\\.")}\\.\\.\\.v9\\.8\\.7`));
 
     const nextCargo = readFileSync(path.join(work, "Cargo.toml"), "utf8");
     assert.match(nextCargo, /\[workspace\.package\][\s\S]*?version = "9\.8\.7"/);
