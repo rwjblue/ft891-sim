@@ -129,8 +129,8 @@ Tagged releases publish prebuilt binaries for macOS (`arm64`, `x64`) and Linux (
   ```sh
   npm install @rwjblue/ft891-sim
   ```
-  Bundles `wasm/ft891sim.wasm` (`@rwjblue/ft891-sim/wasm`) and resolves host-platform `optionalDependencies` (`darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`) with Sigstore provenance.
-- **GitHub Releases & crates.io:** Release tarballs, `ft891sim.wasm`, and `SHA256SUMS` live on [GitHub Releases](https://github.com/rwjblue/ft891-sim/releases); the `#![no_std]` core crate is published as [`ft891-sim-core`](https://crates.io/crates/ft891-sim-core). See [RELEASE.md](RELEASE.md) for the release and OIDC publishing steps.
+  Bundles `wasm/ft891sim.wasm` (`@rwjblue/ft891-sim/wasm`), the zero-import browser C674x WASM JIT & DSP runtime module (`@rwjblue/ft891-sim/jit`, `JIT_PATH`/`readJitSource()`), and host-platform `optionalDependencies` (`darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`) with Sigstore provenance.
+- **GitHub Releases & crates.io:** Release tarballs, `ft891sim.wasm`, `c674x_wasm_jit.js`, and `SHA256SUMS` live on [GitHub Releases](https://github.com/rwjblue/ft891-sim/releases); the `#![no_std]` core crate is published as [`ft891-sim-core`](https://crates.io/crates/ft891-sim-core). See [RELEASE.md](RELEASE.md) for the release and OIDC publishing steps.
 
 ## Related repositories
 

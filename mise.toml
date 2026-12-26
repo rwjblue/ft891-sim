@@ -33,11 +33,12 @@ ls -lh dist/ft891sim.wasm
 """
 
 [tasks.test-wasm]
-description = "Build ft891sim.wasm and verify indirect function table patching in Node.js"
+description = "Build ft891sim.wasm and verify indirect function table, C674x WASM JIT, and runtime helpers in Node.js"
 run = """
 set -euo pipefail
 mise run build-wasm
 node tests/wasm_table_spike.mjs dist/ft891sim.wasm
+FT891_SIM_WASM_PATH=dist/ft891sim.wasm node --test tests/wasm_jit.test.mjs
 """
 
 [tasks.build-napi]

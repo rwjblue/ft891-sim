@@ -212,6 +212,7 @@ test("staged @rwjblue/ft891-sim packages load cleanly from disposable node_modul
     const sumsPath = writeChecksums(path.join(outDir, "github"));
     const sumsText = readFileSync(sumsPath, "utf8");
     assert.match(sumsText, /ft891sim\.wasm/);
+    assert.match(sumsText, /c674x_wasm_jit\.js/);
     assert.match(sumsText, new RegExp(`ft891-sim-v${rootRes.version}-${hostKey}\\.tar\\.gz`));
 
     // Simulate a clean `npm ci --ignore-scripts` layout in a disposable consumer directory
@@ -224,9 +225,23 @@ test("staged @rwjblue/ft891-sim packages load cleanly from disposable node_modul
     const probe = `
       import assert from "node:assert/strict";
       import { existsSync } from "node:fs";
-      import { WASM_PATH, readWasmBytes } from "@rwjblue/ft891-sim/wasm";
+      import { WASM_PATH, JIT_PATH, readWasmBytes, readJitSource } from "@rwjblue/ft891-sim/wasm";
+      import {
+        compileAndAttachWasmJit,
+        createDspJitController,
+        readDspRtSnapshot,
+        formatSimFaultMessage,
+        supportsWasmTailCall,
+      } from "@rwjblue/ft891-sim/jit";
       import { RadioSim, FLASH_SIZE, getBinaryPath, resolvePlatformPackage } from "@rwjblue/ft891-sim";
       assert.ok(existsSync(WASM_PATH));
+      assert.ok(existsSync(JIT_PATH));
+      assert.match(readJitSource(), /compileAndAttachWasmJit/);
+      assert.equal(typeof compileAndAttachWasmJit, "function");
+      assert.equal(typeof createDspJitController, "function");
+      assert.equal(typeof readDspRtSnapshot, "function");
+      assert.equal(typeof formatSimFaultMessage, "function");
+      assert.equal(typeof supportsWasmTailCall(), "boolean");
       const { instance } = await WebAssembly.instantiate(readWasmBytes(), {});
       assert.ok(instance.exports.__indirect_function_table instanceof WebAssembly.Table);
       assert.equal(FLASH_SIZE, 393216);
