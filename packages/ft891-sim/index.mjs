@@ -12,6 +12,7 @@ export const PLATFORM_PACKAGES = Object.freeze({
   "darwin-x64": "@rwjblue/ft891-sim-darwin-x64",
   "linux-x64": "@rwjblue/ft891-sim-linux-x64-gnu",
   "linux-arm64": "@rwjblue/ft891-sim-linux-arm64-gnu",
+  "win32-x64": "@rwjblue/ft891-sim-win32-x64-msvc",
 });
 
 /** Native CLI binary names bundled inside each platform package's `bin/` directory. */

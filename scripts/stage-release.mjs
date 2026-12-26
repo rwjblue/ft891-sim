@@ -60,8 +60,23 @@ export const TARGET_MATRIX = Object.freeze({
     os: ["linux"],
     cpu: ["arm64"],
     libc: ["glibc"],
+    dylibPrefix: "lib",
     dylibExt: "so",
+    exeExt: "",
+    archiveExt: "tar.gz",
     rustTarget: "aarch64-unknown-linux-gnu",
+  },
+  "win32-x64-msvc": {
+    pkgName: "@rwjblue/ft891-sim-win32-x64-msvc",
+    dirName: "ft891-sim-win32-x64-msvc",
+    os: ["win32"],
+    cpu: ["x64"],
+    libc: null,
+    dylibPrefix: "",
+    dylibExt: "dll",
+    exeExt: ".exe",
+    archiveExt: "zip",
+    rustTarget: "x86_64-pc-windows-msvc",
   },
 });
 
@@ -73,6 +88,7 @@ export function detectHostPlatformKey(platform = process.platform, arch = proces
     "darwin-x64": "darwin-x64",
     "linux-x64": "linux-x64-gnu",
     "linux-arm64": "linux-arm64-gnu",
+    "win32-x64": "win32-x64-msvc",
   };
   return map[`${platform}-${arch}`] ?? null;
 }
@@ -162,8 +178,11 @@ export function stagePlatformArtifacts({
     );
   }
   const version = readWorkspaceVersion(root);
-  const napiLib = path.join(releaseDir, `libft891_sim_napi.${spec.dylibExt}`);
-  const ffiLib = path.join(releaseDir, `libft891sim.${spec.dylibExt}`);
+  const libPrefix = spec.dylibPrefix ?? "lib";
+  const exeExt = spec.exeExt ?? "";
+  const archiveExt = spec.archiveExt ?? "tar.gz";
+  const napiLib = path.join(releaseDir, `${libPrefix}ft891_sim_napi.${spec.dylibExt}`);
+  const ffiLib = path.join(releaseDir, `${libPrefix}ft891sim.${spec.dylibExt}`);
   if (!existsSync(napiLib)) {
     throw new Error(`Missing built N-API library: ${napiLib}`);
   }
@@ -180,20 +199,23 @@ export function stagePlatformArtifacts({
   copyFileSync(napiLib, path.join(npmDir, "ft891sim.node"));
   copyFileSync(napiLib, path.join(bundleRoot, "ft891sim.node"));
   if (existsSync(ffiLib)) {
-    copyFileSync(ffiLib, path.join(bundleRoot, `libft891sim.${spec.dylibExt}`));
+    copyFileSync(ffiLib, path.join(bundleRoot, `${libPrefix}ft891sim.${spec.dylibExt}`));
   }
 
   for (const bin of CLI_BINS) {
-    const src = path.join(releaseDir, bin);
+    const fileName = `${bin}${exeExt}`;
+    const src = path.join(releaseDir, fileName);
     if (!existsSync(src)) {
       throw new Error(`Missing built CLI binary: ${src}`);
     }
-    const npmDst = path.join(npmDir, "bin", bin);
-    const ghDst = path.join(bundleRoot, "bin", bin);
+    const npmDst = path.join(npmDir, "bin", fileName);
+    const ghDst = path.join(bundleRoot, "bin", fileName);
     copyFileSync(src, npmDst);
     copyFileSync(src, ghDst);
-    chmodSync(npmDst, 0o755);
-    chmodSync(ghDst, 0o755);
+    if (process.platform !== "win32") {
+      chmodSync(npmDst, 0o755);
+      chmodSync(ghDst, 0o755);
+    }
   }
 
   for (const doc of ["README.md", "LICENSE", "CHANGELOG.md"]) {
@@ -221,11 +243,33 @@ export function stagePlatformArtifacts({
   };
   writeFileSync(path.join(npmDir, "package.json"), `${JSON.stringify(pkgJson, null, 2)}\n`, "utf8");
 
-  const tarballName = `ft891-sim-v${version}-${platformKey}.tar.gz`;
+  const tarballName = `ft891-sim-v${version}-${platformKey}.${archiveExt}`;
   const tarballPath = path.join(ghDir, tarballName);
-  execFileSync("tar", ["-czf", tarballPath, "-C", path.dirname(bundleRoot), path.basename(bundleRoot)], {
-    stdio: "inherit",
-  });
+  if (archiveExt === "zip") {
+    rmSync(tarballPath, { force: true });
+    if (process.platform === "win32") {
+      execFileSync(
+        "powershell",
+        [
+          "-NoProfile",
+          "-Command",
+          `Compress-Archive -Path '${bundleRoot}' -DestinationPath '${tarballPath}' -Force`,
+        ],
+        { stdio: "inherit" },
+      );
+    } else {
+      execFileSync("zip", ["-qr", tarballPath, path.basename(bundleRoot)], {
+        cwd: path.dirname(bundleRoot),
+        stdio: "inherit",
+      });
+    }
+  } else {
+    execFileSync(
+      "tar",
+      ["-czf", tarballPath, "-C", path.dirname(bundleRoot), path.basename(bundleRoot)],
+      { stdio: "inherit" },
+    );
+  }
 
   return { version, npmDir, tarballPath };
 }

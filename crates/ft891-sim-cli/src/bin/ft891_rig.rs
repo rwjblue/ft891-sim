@@ -788,6 +788,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -832,5 +834,138 @@ mod tests {
         ])
         .unwrap_err();
         assert!(err.contains("cannot be used at the same time"));
+    }
+
+    fn ensure_outside_checkout(path: &Path) -> Result<PathBuf, String> {
+        let canon_path = fs::canonicalize(path)
+            .map_err(|e| format!("failed to canonicalize {}: {e}", path.display()))?;
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let checkout_root = manifest_dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(manifest_dir);
+        let canon_root = fs::canonicalize(checkout_root)
+            .map_err(|e| format!("failed to canonicalize checkout root: {e}"))?;
+        if canon_path.starts_with(&canon_root) {
+            return Err(format!(
+                "refusing to load firmware inside repository checkout: {} (checkout {})",
+                canon_path.display(),
+                canon_root.display()
+            ));
+        }
+        Ok(canon_path)
+    }
+
+    #[test]
+    fn rejects_firmware_path_inside_checkout() {
+        let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let err = ensure_outside_checkout(&inside).unwrap_err();
+        assert!(err.contains("inside repository checkout"));
+    }
+
+    #[test]
+    fn stock_firmware_tri_mcu_smoke() {
+        let Ok(zip_str) = std::env::var("FT891_STOCK_ZIP") else {
+            eprintln!("skipping live stock firmware Tri-MCU smoke test (set FT891_STOCK_ZIP)");
+            return;
+        };
+        if zip_str.trim().is_empty() {
+            return;
+        }
+        let canon_zip = ensure_outside_checkout(Path::new(&zip_str))
+            .expect("FT891_STOCK_ZIP must resolve outside repository checkout");
+        let cfg = parse_args([
+            "ft891-rig".to_string(),
+            "--zip".to_string(),
+            canon_zip.to_string_lossy().into_owned(),
+        ])
+        .expect("parse --zip");
+        let fw = load_firmware(&cfg).expect("load stock .zip");
+        assert!(
+            fw.dsp_image.is_some(),
+            "expected stock DSP .dat inside archive"
+        );
+
+        let mut board = Board::new_boxed();
+        board.load_main_flash(&fw.main_flash);
+        board.load_panel_flash(&fw.panel_flash);
+        board.fram.seed_power_on();
+
+        let dsp = DspBoard::new_boxed();
+        board.attach_dsp(dsp);
+        match fw.dsp_image.as_ref().unwrap() {
+            DspImage::Dat(bytes) => assert!(board.load_dsp_dat(bytes)),
+            DspImage::RawBin(bytes) => assert!(board.load_dsp_bin(bytes, DSP_ADDR_ENTRY)),
+        }
+        board.reset();
+        board.set_meters(53, 138, 128, 32, 0x40, 0x55, 0x30);
+        board.set_af_pot(140);
+
+        let mut dsp_jit: Option<C674xJit> = None;
+        let mut budget = 1u32;
+        for _ in 0..310 {
+            attach_jit_if_ready(&mut board, true, &mut dsp_jit, &mut budget);
+            let aot: Option<&mut dyn C674xAotHook> =
+                dsp_jit.as_mut().map(|j| j as &mut dyn C674xAotHook);
+            board
+                .step_ms_with_dsp_aot(20, aot)
+                .expect("Tri-MCU boot cleanly");
+        }
+        assert!(
+            board.dsp.as_deref().is_some_and(|d| d.state.reached_main),
+            "C6746 DSP should reach main loop during Tri-MCU boot"
+        );
+        assert!(
+            board.lcd_framebuffer().iter().any(|&b| b != 0),
+            "PANEL LCD should render operating screen pixels"
+        );
+
+        let cat_cmd = |b: &mut Board, jit: &mut Option<C674xJit>, cmd: &str, wait_ms: u32| {
+            let _ = b.cat_write(cmd.as_bytes());
+            let aot: Option<&mut dyn C674xAotHook> =
+                jit.as_mut().map(|j| j as &mut dyn C674xAotHook);
+            b.step_ms_with_dsp_aot(wait_ms, aot)
+                .expect("step after CAT");
+            let mut buf = [0u8; 256];
+            let n = b.cat_read(&mut buf);
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        };
+
+        // Fast-mode CAT roundtrip.
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "ID;", 100), "ID0650;");
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "FA014250000;", 120), "");
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "MD02;", 120), "");
+        assert_eq!(
+            cat_cmd(&mut board, &mut dsp_jit, "FA;", 100),
+            "FA014250000;"
+        );
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "MD0;", 100), "MD02;");
+
+        // Baud-accurate CAT pacing at default 4800 bps and live switch to 38400 bps.
+        board.set_cat_baud_accurate(true);
+        assert!((4700..=4900).contains(&board.cat_baud_rate_bps()));
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "ID;", 220), "ID0650;");
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "EX05063;", 160), "");
+        assert_eq!(board.cat_baud_rate_bps(), 38_400);
+        assert_eq!(cat_cmd(&mut board, &mut dsp_jit, "ID;", 120), "ID0650;");
+
+        // F891SNAP v3 Tri-MCU snapshot export/import roundtrip.
+        let mut snap = vec![0u8; ft891_sim_core::snapshot::SNAPSHOT_MAX_BYTES];
+        let snap_len = board
+            .export_snapshot_into(&mut snap)
+            .expect("export Tri-MCU snapshot");
+        let mut board2 = Board::new_boxed();
+        board2.load_main_flash(&fw.main_flash);
+        board2.load_panel_flash(&fw.panel_flash);
+        board2.attach_dsp(DspBoard::new_boxed());
+        board2
+            .import_snapshot(&snap[..snap_len])
+            .expect("import Tri-MCU snapshot");
+        assert!(board2.cat_baud_accurate());
+        assert_eq!(board2.cat_baud_rate_bps(), 38_400);
+        let mut jit2: Option<C674xJit> = None;
+        let mut budget2 = 1u32;
+        attach_jit_if_ready(&mut board2, true, &mut jit2, &mut budget2);
+        assert_eq!(cat_cmd(&mut board2, &mut jit2, "FA;", 120), "FA014250000;");
     }
 }

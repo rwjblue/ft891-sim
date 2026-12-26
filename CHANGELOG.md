@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added Windows (`x86_64-pc-windows-msvc` / `win32-x64-msvc`) CI verification (`napi-windows`) and GitHub Release `.zip` distribution support in `scripts/stage-release.mjs` and `.github/workflows/release.yml`, plus a live stock Tri-MCU firmware Cranelift JIT + CAT + `F891SNAP` v3 smoke test (`stock_firmware_tri_mcu_smoke`) wired into CI when `FT891_STOCK_TOKEN` is configured ([#35](https://github.com/rwjblue/ft891-sim/pull/35)).
+
+### Changed
+
+- Replaced `actions/setup-node@v4` with `jdx/mise-action` (pinning Node from `mise.toml`) and upgraded `actions/upload-artifact` / `actions/download-artifact` to `v7` / `v8` across GitHub Actions workflows ([#35](https://github.com/rwjblue/ft891-sim/pull/35)).
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
