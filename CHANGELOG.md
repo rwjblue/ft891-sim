@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added opt-in baud-accurate `MAIN SCI4` (CAT) UART RX/TX pacing (`Board::set_cat_baud_accurate`, `SimSession::set_cat_baud_accurate`, `RadioSim.setCatBaudAccurate`, `ft891_sim_set_cat_baud_accurate`, `wasm_set_cat_baud_accurate`, and `ft891-rig --cat-baud-accurate`) honoring the programmed `SMR`/`BRR` bit rate and frame width (`Pφ = 22.1184 MHz`, 4800–38400 bps 8N2) while keeping fast slice-paced delivery as the default; bumped `F891SNAP` schema to v3 and session snapshots to `FT891SN3` ([#32](https://github.com/rwjblue/ft891-sim/pull/32)).
+
 ## [0.2.1] - 2026-12-26
 
 ### Added

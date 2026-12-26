@@ -15,7 +15,7 @@ use ft891_sim_core::dsp_mock::{
 use ft891_sim_core::fram::{FRAM_SIZE, Fram, FramRawState, FramState};
 use ft891_sim_core::h8sx::{H8sxCpu, H8sxStatus};
 
-const MAGIC: [u8; 8] = *b"FT891SN2";
+const MAGIC: [u8; 8] = *b"FT891SN3";
 
 /// Error returned when decoding a malformed or incompatible board snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +111,7 @@ const SCI_SIZE: usize = 4
     + 7
     + 1
     + 1
+    + 1
     + SCI_FIFO_SIZE
     + 2
     + 2
@@ -120,7 +121,10 @@ const SCI_SIZE: usize = 4
     + 2
     + 2
     + 4
-    + 4; // 1063
+    + 4
+    + 1
+    + 8
+    + 8; // 1081
 const BOARD_TAIL_SIZE: usize =
     CAT_FIFO_SIZE + 2 + 2 + 2 + 4 + 6 + (3 * 2) + 7 + 1 + 8 + 4 + 4 + 4 + 4 + 3; // 569
 
@@ -880,6 +884,7 @@ fn write_sci(w: &mut Writer<'_>, sci: &Sci) {
     w.write_u8(sci.scmr);
     w.write_bool(sci.tdr_written);
     w.write_bool(sci.tx_busy);
+    w.write_u8(sci.tx_shift);
     w.write_bytes(&sci.rx_fifo);
     w.write_u16(sci.rx_head);
     w.write_u16(sci.rx_tail);
@@ -890,6 +895,9 @@ fn write_sci(w: &mut Writer<'_>, sci: &Sci) {
     w.write_u16(sci.tx_count);
     w.write_u32(sci.tx_total);
     w.write_u32(sci.rx_total);
+    w.write_bool(sci.baud_accurate);
+    w.write_u64(sci.rx_baud_acc);
+    w.write_u64(sci.tx_baud_acc);
 }
 
 #[allow(clippy::similar_names)]
@@ -909,6 +917,7 @@ fn read_sci(r: &mut Reader<'_>) -> Result<Sci, ()> {
     let scmr = r.read_u8()?;
     let tdr_written = r.read_bool()?;
     let tx_busy = r.read_bool()?;
+    let tx_shift = r.read_u8()?;
     let mut rx_fifo = [0u8; SCI_FIFO_SIZE];
     r.read_bytes(&mut rx_fifo)?;
     let rx_head = r.read_u16()?;
@@ -921,6 +930,9 @@ fn read_sci(r: &mut Reader<'_>) -> Result<Sci, ()> {
     let tx_count = r.read_u16()?;
     let tx_total = r.read_u32()?;
     let rx_total = r.read_u32()?;
+    let baud_accurate = r.read_bool()?;
+    let rx_baud_acc = r.read_u64()?;
+    let tx_baud_acc = r.read_u64()?;
 
     if usize::from(rx_head) >= SCI_FIFO_SIZE
         || usize::from(rx_tail) >= SCI_FIFO_SIZE
@@ -948,6 +960,7 @@ fn read_sci(r: &mut Reader<'_>) -> Result<Sci, ()> {
         scmr,
         tdr_written,
         tx_busy,
+        tx_shift,
         rx_fifo,
         rx_head,
         rx_tail,
@@ -958,6 +971,9 @@ fn read_sci(r: &mut Reader<'_>) -> Result<Sci, ()> {
         tx_count,
         tx_total,
         rx_total,
+        baud_accurate,
+        rx_baud_acc,
+        tx_baud_acc,
     })
 }
 

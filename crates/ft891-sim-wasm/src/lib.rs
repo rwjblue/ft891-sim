@@ -672,6 +672,25 @@ pub extern "C" fn wasm_set_rf_scope(slot: u32, enabled: i32) {
     }
 }
 
+/// Enables or disables baud-accurate `MAIN SCI4` (CAT) UART pacing (`0` = fast default).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_set_cat_baud_accurate(slot: u32, enabled: i32) {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    if let Some(b) = rt.slot_board_mut(slot) {
+        b.set_cat_baud_accurate(enabled != 0);
+    }
+}
+
+/// Returns `1` if baud-accurate `MAIN SCI4` (CAT) UART pacing is enabled, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_cat_baud_accurate(slot: u32) -> i32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    rt.slot_board_mut(slot)
+        .map_or(0, |b| i32::from(b.cat_baud_accurate()))
+}
+
 /// Overrides MAIN and PANEL watchdog timer deadlines in ms (`0` = hardware timing).
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_set_wdt_timeout(slot: u32, main_timeout_ms: u32, panel_timeout_ms: u32) {

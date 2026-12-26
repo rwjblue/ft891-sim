@@ -675,6 +675,23 @@ impl SimSession {
         self.board.set_rf_scope(enabled);
     }
 
+    /// Enable or disable baud-accurate `MAIN SCI4` (CAT) UART pacing.
+    pub fn set_cat_baud_accurate(&mut self, enabled: bool) {
+        self.board.set_cat_baud_accurate(enabled);
+    }
+
+    /// Return whether baud-accurate `MAIN SCI4` (CAT) UART pacing is enabled.
+    #[must_use]
+    pub const fn cat_baud_accurate(&self) -> bool {
+        self.board.cat_baud_accurate()
+    }
+
+    /// Return the effective programmed `MAIN SCI4` (CAT) bit rate in bps.
+    #[must_use]
+    pub const fn cat_baud_rate_bps(&self) -> u32 {
+        self.board.cat_baud_rate_bps()
+    }
+
     /// Configure WDT timeout overrides in milliseconds (`0` = hardware `TCSR.CKS` timing).
     pub fn set_wdt_timeout(&mut self, main_timeout_ms: u32, panel_timeout_ms: u32) {
         self.board

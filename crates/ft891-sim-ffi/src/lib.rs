@@ -373,6 +373,26 @@ pub extern "C" fn ft891_sim_set_rf_scope(sim: *mut Ft891Sim, enabled: c_int) {
     sim.session.set_rf_scope(enabled != 0);
 }
 
+/// Enable or disable baud-accurate `MAIN SCI4` (CAT) UART pacing (`0` = fast slice-paced default).
+#[unsafe(no_mangle)]
+pub extern "C" fn ft891_sim_set_cat_baud_accurate(sim: *mut Ft891Sim, enabled: c_int) {
+    // SAFETY: Caller provides a valid mutable handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_mut() }) else {
+        return;
+    };
+    sim.session.set_cat_baud_accurate(enabled != 0);
+}
+
+/// Return `1` if baud-accurate `MAIN SCI4` (CAT) UART pacing is enabled, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn ft891_sim_cat_baud_accurate(sim: *const Ft891Sim) -> c_int {
+    // SAFETY: Caller provides a valid handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_ref() }) else {
+        return 0;
+    };
+    c_int::from(sim.session.cat_baud_accurate())
+}
+
 /// Configure WDT timeout overrides in milliseconds (`0` = hardware `TCSR.CKS` timing).
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_set_wdt_timeout(
