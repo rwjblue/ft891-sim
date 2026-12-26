@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Unified `ft891-rig` interactive front-panel controls with `ft891-tui` via a headless `RigInputController` and cross-platform `crossterm` terminal UI (macOS, Linux, and Windows): all 13 front-panel keys, Shift-latched multi-key chords, non-blocking timed hold presets (`1`/`2`/`N`), VFO/MULTI/RF-SQL/AF dials, PTT/CW/FC-50/RF Scope toggles, `?` help overlay, and an interactive `:` CAT prompt with live reply capture ([#36](https://github.com/rwjblue/ft891-sim/pull/36)).
 - Added Windows (`x86_64-pc-windows-msvc` / `win32-x64-msvc`) CI verification (`napi-windows`) and GitHub Release `.zip` distribution support in `scripts/stage-release.mjs` and `.github/workflows/release.yml`, plus a live stock Tri-MCU firmware Cranelift JIT + CAT + `F891SNAP` v3 smoke test (`stock_firmware_tri_mcu_smoke`) wired into CI when `FT891_STOCK_TOKEN` is configured ([#35](https://github.com/rwjblue/ft891-sim/pull/35)).
 
 ### Changed
