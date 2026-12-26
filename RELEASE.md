@@ -56,6 +56,11 @@ git push origin v0.2.0
 
 Every publish step checks whether the exact version is already live before uploading, so re-running a partially failed workflow on the same tag is safe. Never move an existing release tag.
 
-## Step 4: Update Homebrew tap formula
+## Step 4: Bump downstream consumers
 
-After the GitHub Release assets and `SHA256SUMS` are published, update `Formula/ft891-sim.rb` in [`rwjblue/homebrew-tap`](https://github.com/rwjblue/homebrew-tap/blob/main/Formula/ft891-sim.rb) with the new version, tarball URLs, and SHA-256 digests so `brew upgrade rwjblue/tap/ft891-sim` picks up the release.
+After the GitHub Release assets (`SHA256SUMS`), npm packages, and `crates.io` crate are live, update every downstream consumer so the whole FT-891 suite stays in lockstep on the new release:
+
+1. **`rwjblue/homebrew-tap`:** Update `Formula/ft891-sim.rb` with the new version, release tarball URLs, and SHA-256 digests from `SHA256SUMS` so `brew upgrade rwjblue/tap/ft891-sim` picks up the release.
+2. **`rwjblue/ft-891-firmware-study`:** Bump `@rwjblue/ft891-sim` in `package.json` / `package-lock.json` and update `rev` in `data/ft891-sim.toml` to the released commit SHA, then run `mise run check` and `mise run test-site` so `site/web/ft891sim.wasm` and `site/web/c674x_wasm_jit.js` re-stage cleanly.
+3. **`rwjblue/ft-891-patches`:** Bump `@rwjblue/ft891-sim` in `package.json` / `package-lock.json` and verify `mise run check` (plus dual-MCU acceptance in CI).
+4. **`rwjblue/ft891-rs`:** Update `ft891-sim-core` in `crates/ft891-radiosim/Cargo.toml` (for minor/major bumps) and refresh `Cargo.lock`, then verify `mise run check` (and `FT891_MAIN_BIN=... mise run sim-test` when available).

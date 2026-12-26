@@ -10,6 +10,7 @@ Clean-room MIT Rust simulator workspace for the **Yaesu FT-891** (`MAIN` H8SX/16
 - Never commit Yaesu firmware binaries (`.bin`, `.sfl`, `.dat`, `.zip`), disassembly, Ghidra exports, or verbatim manual text. Live firmware tests must load images strictly from paths outside this checkout via environment variables and skip cleanly when unset.
 - Keep `#[repr(C)]` layouts in `ft891-sim-core` (for `ft891-sim-jit` and `ft891-sim-wasm` `wasm_offset(0..=71)`) and `ft891-sim-ffi` (for the flat `libft891sim` C ABI) verified by unit tests.
 - Keep standalone docs ([README.md](README.md), [docs/architecture.md](docs/architecture.md), [docs/walkthrough.md](docs/walkthrough.md)) in sync when public APIs, CLI flags, or crate responsibilities change.
+- Whenever cutting a release of `ft891-sim`, follow [RELEASE.md](RELEASE.md) through Step 4 and bump all downstream consumers (`rwjblue/homebrew-tap`, `rwjblue/ft-891-firmware-study`, `rwjblue/ft-891-patches`, and `rwjblue/ft891-rs`) once the GitHub Release, npm packages, and `crates.io` crate are live.
 
 ## Commands
 
