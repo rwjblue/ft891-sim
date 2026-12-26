@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
 ### Added
 
 - Added opt-in baud-accurate `MAIN SCI4` (CAT) UART RX/TX pacing (`Board::set_cat_baud_accurate`, `SimSession::set_cat_baud_accurate`, `RadioSim.setCatBaudAccurate`, `ft891_sim_set_cat_baud_accurate`, `wasm_set_cat_baud_accurate`, and `ft891-rig --cat-baud-accurate`) honoring the programmed `SMR`/`BRR` bit rate and frame width (`Pφ = 22.1184 MHz`, 4800–38400 bps 8N2) while keeping fast slice-paced delivery as the default; bumped `F891SNAP` schema to v3 and session snapshots to `FT891SN3` ([#32](https://github.com/rwjblue/ft891-sim/pull/32)).
@@ -44,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pure-Rust Cranelift JIT accelerator (`ft891-sim-jit`), flat `libft891sim` C ABI library with fixed-size snapshots (`ft891-sim-ffi`), freestanding `wasm32-unknown-unknown` browser runtime + double-buffered C674x WASM JIT bridge (`ft891-sim-wasm`), and native CLI runners `h8sx-elf-run`, `c674x-run`, and `c674x-call` (`ft891-sim-cli`) ([#2](https://github.com/rwjblue/ft891-sim/pull/2), [#4](https://github.com/rwjblue/ft891-sim/pull/4), [#5](https://github.com/rwjblue/ft891-sim/pull/5), [#7](https://github.com/rwjblue/ft891-sim/pull/7), [#8](https://github.com/rwjblue/ft891-sim/pull/8)).
 - Optimized H8SX `FastSliceBus` + single `run_loop` and C674x cached-packet hot loops under `opt-level = "s"` with deduplicated cross-crate cold-op codegen for `ft891sim.wasm` ([#11](https://github.com/rwjblue/ft891-sim/pull/11)).
 
-[Unreleased]: https://github.com/rwjblue/ft891-sim/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/rwjblue/ft891-sim/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/rwjblue/ft891-sim/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/rwjblue/ft891-sim/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/rwjblue/ft891-sim/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rwjblue/ft891-sim/releases/tag/v0.1.0
