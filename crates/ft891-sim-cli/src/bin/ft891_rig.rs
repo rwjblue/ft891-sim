@@ -23,18 +23,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ft891_sim_core::board::{Board, KeyId};
+use ft891_sim_core::board::Board;
 use ft891_sim_core::dsp_audio::{AudioScene, DspAudioEngine};
 use ft891_sim_core::dsp_board::{C674xAotHook, DSP_ADDR_ENTRY, DspBoard};
 use ft891_sim_core::fram::FRAM_SIZE;
 use ft891_sim_jit::{C674xJit, JitOptions};
 
 use crate::rig::audio::{AudioBridge, print_audio_devices};
-use crate::rig::cat_io::CatBridge;
+use crate::rig::cat_io::{CatBridge, LocalEnqueueStatus};
 use crate::rig::firmware::{DspImage, FirmwareBundle, load_from_files, load_from_zip};
 use crate::rig::iq_wav::IqWavPlayer;
 use crate::rig::kiwisdr::{KiwiSdrClient, run_kiwi_ws_relay};
-use crate::rig::lcd_ui::{TerminalUi, UiStatus};
+use crate::rig::lcd_ui::{RigInputController, TerminalUi, UiStatus};
 
 const STEP_MS: u32 = 4;
 
@@ -310,7 +310,14 @@ RUNTIME & DISPLAY:
   --no-dsp               Skip Tri-MCU DSP (fast 100% real-time Dual-MCU CAT + LCD mode)
   --boot-ms <ms>         Fast-forward boot duration in ms (default: 6200)
   --max-ms <ms>          Stop automatically after <ms> simulated runtime
-  -h, --help             Show this help message"
+  -h, --help             Show this help message
+
+INTERACTIVE LCD CONTROLS (cross-platform, matches ft891-tui):
+  f/a/b/c/l/m/q/v/x/n/k/7/8  Tap all 13 front-panel keys (F/A/B/C/L/M latch holds for chords)
+  1 / 2 / N                  Timed hold presets: short [F] 350ms, menu [F] 1250ms, [BAND] 1200ms
+  Arrows / , . [ ] / - =     Turn VFO dial and MULTI knob (_/+ RF-SQL, 9/0 AF pot)
+  Space/p  d/h  t  s         Toggle PTT, CW Dot/Dash paddles, virtual FC-50, RF Scope
+  :  ?  Q / Esc / Ctrl+C     Interactive CAT prompt, keymap help overlay, quit"
     );
 }
 
@@ -577,9 +584,7 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
     let mut last_kiwi_gen = u64::MAX;
     let mut kiwi_buf = Vec::with_capacity(2048);
 
-    let mut ptt_latched = false;
-    let mut key_releases: [Option<Instant>; 14] = [None; 14];
-    let mut scope_forced = false;
+    let mut input = RigInputController::new(140);
 
     let run_start = Instant::now();
     let mut next_tick = Instant::now();
@@ -588,53 +593,29 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
     let mut rt_window_sim_ms = 0u64;
     let mut rt_pct = 100u32;
 
-    while !CTRL_C_FLAG.load(Ordering::Relaxed) {
+    while !CTRL_C_FLAG.load(Ordering::Relaxed) && !input.quit_requested() {
         if let Some(max_ms) = cfg.max_ms
             && sim_run_ms >= max_ms
         {
             break;
         }
 
-        // Release any tapped front-panel keys whose 90 ms hold window has expired.
-        let now_keys = Instant::now();
-        for (kid, deadline) in key_releases.iter_mut().enumerate() {
-            if let Some(until) = *deadline
-                && now_keys >= until
-            {
-                board.set_key(kid as u32, false);
-                *deadline = None;
-            }
-        }
+        // Release any expired timed front-panel holds and CAT reply timeouts.
+        input.tick(&mut board, sim_run_ms, cat.has_pending_local_rx());
 
-        // Handle interactive terminal keys.
+        // Handle interactive cross-platform terminal keys (all 13 front-panel keys,
+        // latchable chords, hold presets, dials, PTT/CW/FC-50/Scope, and `:` CAT prompt).
         while let Some(k) = ui.poll_key() {
-            match k {
-                b'q' | b'Q' | 0x03 => {
-                    CTRL_C_FLAG.store(true, Ordering::Relaxed);
+            if let Some(cat_cmd) = input.handle_key(k, &mut board, sim_run_ms) {
+                match cat.enqueue_rx(cat_cmd.as_bytes()) {
+                    LocalEnqueueStatus::QueuedImmediate => {}
+                    LocalEnqueueStatus::Deferred => input.mark_cat_deferred(),
+                    LocalEnqueueStatus::QueueFull => input.mark_cat_enqueue_failed(&cat_cmd),
                 }
-                b'[' => board.turn_main_dial(-5),
-                b']' => board.turn_main_dial(5),
-                b'-' => board.turn_multi(-1),
-                b'+' | b'=' => board.turn_multi(1),
-                b'p' | b'P' => {
-                    ptt_latched = !ptt_latched;
-                    board.set_ptt(ptt_latched, false);
-                }
-                b'm' | b'M' => {
-                    let kid = KeyId::Band as usize;
-                    board.set_key(kid as u32, true);
-                    key_releases[kid] = Some(Instant::now() + Duration::from_millis(90));
-                }
-                b'f' | b'F' => {
-                    let kid = KeyId::F as usize;
-                    board.set_key(kid as u32, true);
-                    key_releases[kid] = Some(Instant::now() + Duration::from_millis(90));
-                }
-                b's' | b'S' => {
-                    scope_forced = !scope_forced;
-                    board.set_rf_scope(scope_forced);
-                }
-                _ => {}
+            }
+            if input.quit_requested() {
+                CTRL_C_FLAG.store(true, Ordering::Relaxed);
+                break;
             }
         }
 
@@ -682,8 +663,8 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
         sim_run_ms += u64::from(STEP_MS);
         rt_window_sim_ms += u64::from(STEP_MS);
 
-        // Pump CAT PTY/TCP and OS audio rings.
-        cat.poll(&mut board);
+        // Pump CAT PTY/TCP and OS audio rings, tapping replies for local `:` CAT commands.
+        cat.poll_with_tx_tap(&mut board, |bytes| input.on_cat_tx_bytes(bytes));
         if has_dsp {
             let tx_active = board.dsp_mock.state.tx_active != 0;
             let muted = if tx_active {
@@ -732,6 +713,7 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
                 format!("Virtual {:?}", cfg.scene)
             };
             let tcp_str = cat.tcp_addr().map(|a| a.to_string());
+            let held_label = input.held_keys_label();
             let status = UiStatus {
                 vfo_hz: board.active_vfo_hz(),
                 mode_label: mode_name(board.dsp_mock.state.rx_mode),
@@ -743,6 +725,10 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
                 rt_pct,
                 jit_active: dsp_jit.is_some(),
                 cat_bytes: cat.byte_counts(),
+                held_keys: &held_label,
+                status_line: input.status_line(),
+                cat_prompt: input.cat_prompt(),
+                show_help: input.show_help(),
             };
             ui.draw(board.lcd_framebuffer(), &status);
             last_lcd_writes = board.lcd_write_count;

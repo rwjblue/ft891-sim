@@ -31,6 +31,7 @@ audio = ["dep:cpal"]
 
 [dependencies]
 cpal = { version = "0.15", optional = true }
+crossterm = "0.29"
 ft891-sim-core = { workspace = true, features = ["std", "observer"] }
 ft891-sim-jit = { workspace = true }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }

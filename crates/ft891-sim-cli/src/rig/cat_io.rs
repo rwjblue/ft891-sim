@@ -14,6 +14,17 @@ use ft891_sim_core::board::Board;
 const MAX_PENDING_TX_BYTES: usize = 8_192;
 const MAX_PENDING_RX_BYTES: usize = 4_096;
 
+/// Result of attempting to enqueue a local `:` CAT command into [`CatBridge`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalEnqueueStatus {
+    /// Appended directly to the active host-to-board RX queue at a clean command boundary.
+    QueuedImmediate,
+    /// Accepted atomically and deferred until the active PTY/TCP peer finishes its `;` command.
+    Deferred,
+    /// Rejected without mutating any queue due to RX backpressure.
+    QueueFull,
+}
+
 /// Combined non-blocking CAT transport (optional Unix PTY + optional TCP socket).
 pub struct CatBridge {
     #[cfg(unix)]
@@ -25,6 +36,9 @@ pub struct CatBridge {
     tcp_client: Option<TcpStream>,
     tcp_tx_pending: VecDeque<u8>,
     rx_pending: VecDeque<u8>,
+    local_rx_pending: VecDeque<Vec<u8>>,
+    local_rx_bytes: usize,
+    peer_in_command: bool,
     rx_bytes: u64,
     tx_bytes: u64,
 }
@@ -69,6 +83,9 @@ impl CatBridge {
             tcp_client: None,
             tcp_tx_pending: VecDeque::with_capacity(512),
             rx_pending: VecDeque::with_capacity(512),
+            local_rx_pending: VecDeque::new(),
+            local_rx_bytes: 0,
+            peer_in_command: false,
             rx_bytes: 0,
             tx_bytes: 0,
         })
@@ -96,8 +113,42 @@ impl CatBridge {
         (self.rx_bytes, self.tx_bytes)
     }
 
+    /// Returns `true` while any local `:` CAT commands are waiting for an active peer
+    /// `;` command boundary before being forwarded to the board.
+    pub fn has_pending_local_rx(&self) -> bool {
+        !self.local_rx_pending.is_empty()
+    }
+
+    /// Atomically enqueues a locally generated CAT command (e.g. from the interactive `:` prompt)
+    /// while preserving external PTY/TCP peer `;` command boundaries.
+    ///
+    /// If a peer is mid-command (has forwarded a non-`;`-terminated fragment), the local command
+    /// is deferred until that peer command completes so it is never spliced inside a peer frame.
+    /// Returns [`LocalEnqueueStatus::QueueFull`] (leaving all queues untouched) if insufficient room remains.
+    pub fn enqueue_rx(&mut self, data: &[u8]) -> LocalEnqueueStatus {
+        if self.local_rx_bytes.saturating_add(data.len()) > MAX_PENDING_RX_BYTES {
+            return LocalEnqueueStatus::QueueFull;
+        }
+        if !self.peer_in_command && self.local_rx_pending.is_empty() {
+            if self.rx_pending.len().saturating_add(data.len()) <= MAX_PENDING_RX_BYTES {
+                self.rx_pending.extend(data);
+                return LocalEnqueueStatus::QueuedImmediate;
+            }
+            return LocalEnqueueStatus::QueueFull;
+        }
+        self.local_rx_bytes += data.len();
+        self.local_rx_pending.push_back(data.to_vec());
+        LocalEnqueueStatus::Deferred
+    }
+
     /// Pumps non-blocking CAT bytes between PTY/TCP peers and `board`.
     pub fn poll(&mut self, board: &mut Board) {
+        self.poll_with_tx_tap(board, |_| {});
+    }
+
+    /// Pumps non-blocking CAT bytes between PTY/TCP peers and `board`, invoking
+    /// `on_tx` with each chunk of reply bytes read from `board.cat_read`.
+    pub fn poll_with_tx_tap(&mut self, board: &mut Board, mut on_tx: impl FnMut(&[u8])) {
         // 1. Accept any waiting TCP CAT client (replaces previous client cleanly).
         if let Some(listener) = self.tcp_listener.as_ref() {
             while let Ok((stream, _peer)) = listener.accept() {
@@ -105,10 +156,12 @@ impl CatBridge {
                 let _ = stream.set_nodelay(true);
                 self.tcp_client = Some(stream);
                 self.tcp_tx_pending.clear();
+                self.peer_in_command = false;
             }
         }
 
         // 2. Flush any pending host->board CAT bytes first, then read from PTY/TCP with backpressure.
+        self.splice_local_rx_if_boundary();
         self.flush_rx_to_board(board);
         let mut buf = [0u8; 256];
         #[cfg(unix)]
@@ -118,7 +171,7 @@ impl CatBridge {
             let room = (MAX_PENDING_RX_BYTES - self.rx_pending.len()).min(buf.len());
             let n = pty.read_nonblocking(&mut buf[..room]);
             if n > 0 {
-                self.rx_pending.extend(&buf[..n]);
+                self.push_peer_rx(&buf[..n]);
                 self.flush_rx_to_board(board);
             }
         }
@@ -131,7 +184,7 @@ impl CatBridge {
             match client.read(&mut buf[..room]) {
                 Ok(0) => drop_client = true,
                 Ok(n) => {
-                    self.rx_pending.extend(&buf[..n]);
+                    self.push_peer_rx(&buf[..n]);
                     self.flush_rx_to_board(board);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -140,6 +193,9 @@ impl CatBridge {
             if drop_client {
                 self.tcp_client = None;
                 self.tcp_tx_pending.clear();
+                self.peer_in_command = false;
+                self.splice_local_rx_if_boundary();
+                self.flush_rx_to_board(board);
             }
         }
 
@@ -149,6 +205,7 @@ impl CatBridge {
         if n > 0 {
             let slice = &out[..n];
             self.tx_bytes = self.tx_bytes.wrapping_add(n as u64);
+            on_tx(slice);
             #[cfg(unix)]
             if self.pty.is_some() {
                 enqueue_bounded(&mut self.pty_tx_pending, slice);
@@ -170,7 +227,32 @@ impl CatBridge {
         }
     }
 
+    fn push_peer_rx(&mut self, data: &[u8]) {
+        for &b in data {
+            self.rx_pending.push_back(b);
+            self.peer_in_command = b != b';';
+            if b == b';' {
+                self.splice_local_rx_if_boundary();
+            }
+        }
+    }
+
+    fn splice_local_rx_if_boundary(&mut self) {
+        if self.peer_in_command {
+            return;
+        }
+        while let Some(front) = self.local_rx_pending.front() {
+            if self.rx_pending.len().saturating_add(front.len()) > MAX_PENDING_RX_BYTES {
+                break;
+            }
+            let cmd = self.local_rx_pending.pop_front().unwrap();
+            self.local_rx_bytes = self.local_rx_bytes.saturating_sub(cmd.len());
+            self.rx_pending.extend(cmd);
+        }
+    }
+
     fn flush_rx_to_board(&mut self, board: &mut Board) {
+        self.splice_local_rx_if_boundary();
         while !self.rx_pending.is_empty() {
             let (front, _) = self.rx_pending.as_slices();
             let written = board.cat_write(front);
@@ -179,6 +261,7 @@ impl CatBridge {
             }
             self.rx_pending.drain(..written);
             self.rx_bytes = self.rx_bytes.wrapping_add(written as u64);
+            self.splice_local_rx_if_boundary();
         }
     }
 }
@@ -372,6 +455,72 @@ mod tests {
         bridge.poll(&mut board);
         assert_eq!(bridge.byte_counts().0, 700);
         assert!(bridge.rx_pending.is_empty());
+    }
+
+    #[test]
+    fn enqueue_rx_is_atomic_under_backpressure() {
+        let mut bridge = CatBridge::open(false, None, None).expect("open empty bridge");
+        let filler = vec![b';'; MAX_PENDING_RX_BYTES - 2];
+        assert_eq!(
+            bridge.enqueue_rx(&filler),
+            LocalEnqueueStatus::QueuedImmediate
+        );
+        assert_eq!(bridge.rx_pending.len(), MAX_PENDING_RX_BYTES - 2);
+
+        // A 3-byte command (`FA;`) cannot fit atomically and must not leave a partial `FA` prefix.
+        assert_eq!(bridge.enqueue_rx(b"FA;"), LocalEnqueueStatus::QueueFull);
+        assert_eq!(bridge.rx_pending.len(), MAX_PENDING_RX_BYTES - 2);
+
+        // A 2-byte payload fits atomically.
+        assert_eq!(
+            bridge.enqueue_rx(b"A;"),
+            LocalEnqueueStatus::QueuedImmediate
+        );
+        assert_eq!(bridge.rx_pending.len(), MAX_PENDING_RX_BYTES);
+    }
+
+    #[test]
+    fn defers_local_cat_injection_across_fragmented_tcp_peer_command() {
+        let mut bridge =
+            CatBridge::open(false, None, Some("127.0.0.1:0")).expect("TCP CAT bind should work");
+        let addr = bridge.tcp_addr().expect("bound addr");
+        let mut client = TcpStream::connect(addr).expect("connect TCP CAT");
+        let mut board = Board::new_boxed();
+
+        // Peer sends only the first half of `FA014250000;`.
+        client.write_all(b"FA014").unwrap();
+        for _ in 0..20 {
+            bridge.poll(&mut board);
+            if bridge.byte_counts().0 >= 5 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(bridge.byte_counts().0, 5);
+
+        // Local operator submits `ID;` while peer is mid-command; must wait until peer sends `;`.
+        assert_eq!(bridge.enqueue_rx(b"ID;"), LocalEnqueueStatus::Deferred);
+        assert!(bridge.has_pending_local_rx());
+        bridge.poll(&mut board);
+        assert_eq!(bridge.byte_counts().0, 5);
+
+        // Peer completes its command and immediately begins another (`MD0`).
+        client.write_all(b"250000;MD0").unwrap();
+        for _ in 0..20 {
+            bridge.poll(&mut board);
+            if bridge.byte_counts().0 >= 18 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(bridge.byte_counts().0, 18);
+        assert!(!bridge.has_pending_local_rx());
+
+        let mut got = Vec::new();
+        while let Some(b) = board.main_sci4.pop_rx() {
+            got.push(b);
+        }
+        assert_eq!(got, b"FA014250000;ID;MD0");
     }
 
     #[cfg(unix)]

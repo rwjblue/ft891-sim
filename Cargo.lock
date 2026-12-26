@@ -501,6 +501,7 @@ name = "ft891-sim-cli"
 version = "0.3.0"
 dependencies = [
  "cpal",
+ "crossterm",
  "ft891-sim-core",
  "ft891-sim-jit",
  "libc",
