@@ -89,6 +89,7 @@ jobs:
               --profile release-wasm
           cp target/wasm32-unknown-unknown/release-wasm/ft891_sim_wasm.wasm dist/ft891sim.wasm
           node tests/wasm_table_spike.mjs dist/ft891sim.wasm
+          FT891_SIM_WASM_PATH=dist/ft891sim.wasm node --test tests/wasm_jit.test.mjs
       - name: Stage and pack @rwjblue/ft891-sim root npm tarball and WASM artifact
         run: |
           node scripts/stage-release.mjs --root-pkg --out dist/release
@@ -101,7 +102,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: github-wasm
-          path: dist/release/github/ft891sim.wasm
+          path: |
+            dist/release/github/ft891sim.wasm
+            dist/release/github/c674x_wasm_jit.js
 
   build-native:
     needs: [validate, build-wasm]

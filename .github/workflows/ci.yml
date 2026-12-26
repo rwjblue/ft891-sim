@@ -29,7 +29,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
       - run: cargo test --workspace
       - run: cargo test -p ft891-sim-cli --features audio
-      - name: Build and verify WASM indirect function table
+      - name: Build and verify WASM indirect function table and C674x WASM JIT
         run: |
           mkdir -p dist
           RUSTFLAGS="-C link-arg=--export-table" \
@@ -39,6 +39,7 @@ jobs:
           cp target/wasm32-unknown-unknown/release-wasm/ft891_sim_wasm.wasm dist/ft891sim.wasm
           ls -lh dist/ft891sim.wasm
           node tests/wasm_table_spike.mjs dist/ft891sim.wasm
+          FT891_SIM_WASM_PATH=dist/ft891sim.wasm node --test tests/wasm_jit.test.mjs
       - name: Build and test Node-API addon
         run: |
           mkdir -p dist

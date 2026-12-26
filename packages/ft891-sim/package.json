@@ -15,7 +15,12 @@
       "types": "./wasm.d.ts",
       "import": "./wasm.mjs"
     },
+    "./jit": {
+      "types": "./c674x_wasm_jit.d.ts",
+      "import": "./c674x_wasm_jit.js"
+    },
     "./wasm/ft891sim.wasm": "./wasm/ft891sim.wasm",
+    "./wasm/c674x_wasm_jit.js": "./c674x_wasm_jit.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -23,6 +28,8 @@
     "index.d.ts",
     "wasm.mjs",
     "wasm.d.ts",
+    "c674x_wasm_jit.js",
+    "c674x_wasm_jit.d.ts",
     "wasm/ft891sim.wasm",
     "README.md",
     "LICENSE",

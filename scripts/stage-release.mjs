@@ -92,7 +92,7 @@ function buildStandaloneRootDts(root) {
   const napiDts = readFileSync(path.join(root, "crates", "ft891-sim-napi", "index.d.ts"), "utf8").trimEnd();
   return `${napiDts}
 
-export { WASM_PATH, readWasmBytes } from "./wasm.js";
+export { WASM_PATH, JIT_PATH, readWasmBytes, readJitSource } from "./wasm.js";
 
 export type CliBinaryName =
   | "h8sx-elf-run"
@@ -128,7 +128,14 @@ export function stageRootPackage({ root = REPO_ROOT, outDir, wasmPath }) {
   mkdirSync(ghDir, { recursive: true });
 
   const pkgSrc = path.join(root, "packages", "ft891-sim");
-  for (const name of ["package.json", "index.mjs", "wasm.mjs", "wasm.d.ts"]) {
+  for (const name of [
+    "package.json",
+    "index.mjs",
+    "wasm.mjs",
+    "wasm.d.ts",
+    "c674x_wasm_jit.js",
+    "c674x_wasm_jit.d.ts",
+  ]) {
     copyFileSync(path.join(pkgSrc, name), path.join(npmDir, name));
   }
   writeFileSync(path.join(npmDir, "index.d.ts"), buildStandaloneRootDts(root), "utf8");
@@ -137,6 +144,7 @@ export function stageRootPackage({ root = REPO_ROOT, outDir, wasmPath }) {
   }
   copyFileSync(srcWasm, path.join(npmDir, "wasm", "ft891sim.wasm"));
   copyFileSync(srcWasm, path.join(ghDir, "ft891sim.wasm"));
+  copyFileSync(path.join(pkgSrc, "c674x_wasm_jit.js"), path.join(ghDir, "c674x_wasm_jit.js"));
 
   return { version, npmDir, wasmOut: path.join(ghDir, "ft891sim.wasm") };
 }

@@ -1,5 +1,5 @@
 export * from "../../crates/ft891-sim-napi/index.js";
-export { WASM_PATH, readWasmBytes } from "./wasm.js";
+export { WASM_PATH, JIT_PATH, readWasmBytes, readJitSource } from "./wasm.js";
 
 export type CliBinaryName =
   | "h8sx-elf-run"

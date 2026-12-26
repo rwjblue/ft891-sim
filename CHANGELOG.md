@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Bundled the zero-import client-side `TMS320C674x` WebAssembly JIT compiler, DSP telemetry/fault diagnostics, JIT lifecycle controller, and adaptive pacing helpers inside `@rwjblue/ft891-sim` (`@rwjblue/ft891-sim/jit`, `JIT_PATH`/`readJitSource()` in `@rwjblue/ft891-sim/wasm`, and `c674x_wasm_jit.js` on GitHub Releases) with full lockstep CI verification (`tests/wasm_jit.test.mjs`) ([#30](https://github.com/rwjblue/ft891-sim/pull/30)).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

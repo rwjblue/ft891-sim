@@ -223,20 +223,25 @@ This produces `target/release/libft891sim.{dylib,so,dll}` exporting 55 `extern "
 
 ---
 
-## 4. Building & Integrating `ft891sim.wasm` (`ft891-sim-wasm`)
+## 4. Building & Integrating `ft891sim.wasm` & Browser JIT (`ft891-sim-wasm`, `@rwjblue/ft891-sim/jit`)
 
-Build the freestanding `wasm32-unknown-unknown` binary and run the Node.js indirect-table smoke test:
+Build the freestanding `wasm32-unknown-unknown` binary and run both the indirect-table smoke test and the full C674x WASM JIT & runtime parity suite (`tests/wasm_jit.test.mjs`):
 
 ```sh
 mise run test-wasm
 ```
 
+For browser and Node.js consumers, `@rwjblue/ft891-sim` bundles both artifacts in lockstep so hosts never need knowledge of internal `C674xCpu` offsets or `wasm_get_dsp_rt_field` layouts:
+
+- **`@rwjblue/ft891-sim/wasm`:** Exports `WASM_PATH`, `readWasmBytes()`, `JIT_PATH`, and `readJitSource()` for staging `ft891sim.wasm` and `c674x_wasm_jit.js` side-by-side in static sites.
+- **`@rwjblue/ft891-sim/jit` (`packages/ft891-sim/c674x_wasm_jit.js`):** Zero-import ESM module exporting `compileAndAttachWasmJit`, `detachWasmJit`, `supportsWasmTailCall`, `WASM_TAIL_CALL_PROBE`, `readDspJitPollState`, `readDspRtSnapshot`, `formatSimFaultMessage`, `createDspJitController`, and `computeAdaptiveStepBudget`.
+
 Key contract points for browser/JS hosts:
 
-- **Zero host imports:** `WebAssembly.instantiate(bytes, {})` requires no WASI or JS import stubs.
+- **Zero host imports:** `WebAssembly.instantiate(bytes, {})` requires no WASI or JS import stubs, and `c674x_wasm_jit.js` has zero outgoing module imports so workers can load it directly with content-hashed `?v=` query strings.
 - **Stable linear memory:** A static `10 MiB` `.bss` bump allocator backs 2 dual-MCU radio slots (`0`, `1`), 1 shared `DspBoard`, and a single lazily allocated `512 KiB` snapshot staging buffer; no `memory.grow()` occurs after instantiation, so typed array views (`Uint8Array`, `Int32Array`, `Float32Array`) stay valid.
 - **Core board snapshots (`wasm_snapshot_*` / `F891SNAP`):** Unlike the session-layer `FT891SN2` fixed-offset format (which embeds flash ROMs for `ft891-sim-ffi`/`ft891-sim-napi`), `ft891_sim_core::snapshot` (`F891SNAP` magic, CRC-32 verified, max `512 KiB`) serializes only mutable dual-MCU or Tri-MCU state and preserves `main_mcu.flash`, `panel_mcu.flash`, `audio_handler`, and `dvs_nor_buf` in place. Browser hosts query `wasm_snapshot_schema_version()` for cache-key versioning and `wasm_snapshot_buf_ptr()` / `wasm_snapshot_buf_cap()` for the reusable staging buffer:
   - **Export:** call `wasm_snapshot_export(slot)` -> byte length (`> 0`) written to `wasm_snapshot_buf_ptr()`, then copy that slice out of WASM linear memory (e.g. gzip and store in `IndexedDB`).
   - **Import:** first load matching `MAIN`/`PANEL` flash (and attach/init DSP for Tri-MCU slots so `DspBoard` attachment matches), copy the snapshot bytes into `wasm_snapshot_buf_ptr()`, and call `wasm_snapshot_import(slot, len)` -> `1` on success (`0` on magic/schema/CRC/DSP-attachment/bounds failure without mutating board state). Importing into a Tri-MCU slot invalidates `C674xPktCache` and disarms any previously attached WASM JIT table slot so the host can re-warm and re-attach JIT cleanly.
-- **WASM JIT hot-patching:** The module exports `__indirect_function_table` (`-C link-arg=--export-table`), `wasm_offset(0..=71)` for `C674xCpu` struct offsets, `wasm_aot_discover*` for block discovery, 18 `rt_*` direct helpers, and `wasm_get_aot_slot()` / `wasm_enable_aot()` for patching dynamically compiled WebAssembly JIT blocks directly into the table. See `tests/wasm_table_spike.mjs` for a minimal working example.
+- **WASM JIT hot-patching:** The module exports `__indirect_function_table` (`-C link-arg=--export-table`), `wasm_offset(0..=71)` for `C674xCpu` struct offsets, `wasm_aot_discover*` for block discovery, 18 `rt_*` direct helpers, and `wasm_get_aot_slot()` / `wasm_enable_aot()` for patching dynamically compiled WebAssembly JIT blocks directly into the table. Normal hosts use `createDspJitController()` / `compileAndAttachWasmJit()` from `@rwjblue/ft891-sim/jit`; see `tests/wasm_table_spike.mjs` for the minimal low-level table-patching spike.
 - **48 kHz DSP WebAudio & stereo I/Q streaming (`wasm_audio_*`):** Hosts enable live `McASP0` synthesis and capture with `wasm_audio_enable(1)` and select a scene via `wasm_audio_set_scene(scene, noise_pct, qrn_enable, tx_mon_enable)`. Before each `wasm_step_ms`, the runtime calls `Board::sync_dsp_audio_params()` to sync active VFO frequency, RX/TX mode, IF shift, CW pitch, TX state, scope status, and any active stereo I/Q 64-bin FFT spectrum into `MAIN AN3`. Hosts drain `48 kHz` mono `f32` speaker/TX-monitor audio from `wasm_audio_tx_buf_ptr()` after calling `wasm_audio_drain_tx(max_samples)`, push `48 kHz` mic, mono RX voice, or arbitrary-rate (`4..192 kHz`) interleaved stereo SDR `(I, Q)` frames via `wasm_audio_in_buf_ptr()` + `wasm_audio_push_mic(count)` / `wasm_audio_push_rx_voice(count)` / `wasm_audio_set_rx_iq(center_hz, sample_rate_hz, swap_iq)` + `wasm_audio_push_rx_iq(complex_frames)`, and inspect ring occupancy, I/Q config, hardware mute, AF DAC, scope mute, and TX/RX IF Q15 peak/RMS levels via `wasm_audio_get_stat(slot, field_id)`.
