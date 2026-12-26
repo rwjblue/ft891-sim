@@ -27,7 +27,7 @@ Add `ft891-sim-core` to your `Cargo.toml` (`default-features = false` disables e
 
 ```toml
 [dependencies]
-ft891-sim-core = { version = "0.1", default-features = false }
+ft891-sim-core = { version = "0.2", default-features = false }
 ```
 
 Boot a dual-MCU virtual FT-891, send a CAT command, and inspect the 160×48 monochrome LCD framebuffer:
@@ -112,9 +112,25 @@ mise run check
 
 `mise run check` runs `cargo fmt --all -- --check`, `#![no_std]` and `wasm-slim` feature checks on `ft891-sim-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo test --workspace`, `mise run test-wasm`, `mise run test-napi`, `scripts/validate-changelog.mjs`, and `tests/release.test.mjs`.
 
-## Prebuilt distributions (npm & GitHub Releases)
+## Installing prebuilt binaries & packages
 
-Tagged releases publish `@rwjblue/ft891-sim` (bundling `wasm/ft891sim.wasm` plus zero-script platform `optionalDependencies` for `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, and `linux-arm64-gnu` carrying `ft891sim.node` and the native CLI binaries), GitHub Release tarballs with `SHA256SUMS`, and `ft891-sim-core` on `crates.io`. See [RELEASE.md](RELEASE.md) for the exact preparation and OIDC publishing steps.
+Tagged releases publish prebuilt binaries for macOS (`arm64`, `x64`) and Linux (`x64-gnu`, `arm64-gnu`) with zero build scripts required:
+
+- **Homebrew (macOS & Linux CLIs + `libft891sim`):**
+  ```sh
+  brew install rwjblue/tap/ft891-sim
+  ```
+  Installs `ft891-rig`, `ft891-tui`, `h8sx-elf-run`, `c674x-run`, `c674x-call`, and `libft891sim` from [`rwjblue/homebrew-tap`](https://github.com/rwjblue/homebrew-tap/blob/main/Formula/ft891-sim.rb).
+- **mise (GitHub Releases backend):**
+  ```sh
+  mise use -g github:rwjblue/ft891-sim
+  ```
+- **npm (Node-API `RadioSim`, CLI binaries, and freestanding WASM):**
+  ```sh
+  npm install @rwjblue/ft891-sim
+  ```
+  Bundles `wasm/ft891sim.wasm` (`@rwjblue/ft891-sim/wasm`) and resolves host-platform `optionalDependencies` (`darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`) with Sigstore provenance.
+- **GitHub Releases & crates.io:** Release tarballs, `ft891sim.wasm`, and `SHA256SUMS` live on [GitHub Releases](https://github.com/rwjblue/ft891-sim/releases); the `#![no_std]` core crate is published as [`ft891-sim-core`](https://crates.io/crates/ft891-sim-core). See [RELEASE.md](RELEASE.md) for the release and OIDC publishing steps.
 
 ## Related repositories
 
