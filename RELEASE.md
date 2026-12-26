@@ -55,3 +55,7 @@ git push origin v0.2.0
 3. `ft891-sim-core` on `crates.io` (`--locked`)
 
 Every publish step checks whether the exact version is already live before uploading, so re-running a partially failed workflow on the same tag is safe. Never move an existing release tag.
+
+## Step 4: Update Homebrew tap formula
+
+After the GitHub Release assets and `SHA256SUMS` are published, update `Formula/ft891-sim.rb` in [`rwjblue/homebrew-tap`](https://github.com/rwjblue/homebrew-tap/blob/main/Formula/ft891-sim.rb) with the new version, tarball URLs, and SHA-256 digests so `brew upgrade rwjblue/tap/ft891-sim` picks up the release.
