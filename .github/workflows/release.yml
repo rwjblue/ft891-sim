@@ -25,9 +25,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
+          version: 2026.12.2
+          install_args: node
       - name: Validate release tag, manifests, and changelog
         id: meta
         run: |
@@ -64,7 +65,7 @@ jobs:
             printf "Dry-run staging for v%s\n" "$CARGO_VER" > release-notes.md
           fi
           echo "version=$CARGO_VER" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -77,9 +78,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
+          version: 2026.12.2
+          install_args: node
       - name: Build and verify freestanding ft891sim.wasm
         run: |
           mkdir -p dist
@@ -95,11 +97,11 @@ jobs:
           node scripts/stage-release.mjs --root-pkg --out dist/release
           mkdir -p dist/release/npm-tarballs
           npm pack ./dist/release/npm/ft891-sim --pack-destination dist/release/npm-tarballs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-root
           path: dist/release/npm-tarballs/*.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: github-wasm
           path: |
@@ -116,21 +118,31 @@ jobs:
             os: macos-latest
             rust_target: aarch64-apple-darwin
             native_smoke: true
+            publish_npm: true
             cli_features: "--features audio"
           - platform: darwin-x64
             os: macos-latest
             rust_target: x86_64-apple-darwin
             native_smoke: false
+            publish_npm: true
             cli_features: "--features audio"
           - platform: linux-x64-gnu
             os: ubuntu-latest
             rust_target: x86_64-unknown-linux-gnu
             native_smoke: true
+            publish_npm: true
             cli_features: "--features audio"
           - platform: linux-arm64-gnu
             os: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
             native_smoke: true
+            publish_npm: true
+            cli_features: "--features audio"
+          - platform: win32-x64-msvc
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            native_smoke: true
+            publish_npm: false
             cli_features: "--features audio"
     runs-on: ${{ matrix.os }}
     steps:
@@ -138,22 +150,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
-      - uses: actions/setup-node@v4
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
+          version: 2026.12.2
+          install_args: node
       - name: Install Linux ALSA headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: github-wasm
           path: dist
       - name: Build native N-API addon, FFI library, CLIs, and TUI
+        shell: bash
         run: |
+          set -euo pipefail
           cargo build --release --target ${{ matrix.rust_target }} -p ft891-sim-napi -p ft891-sim-ffi -p ft891-sim-tui
           cargo build --release --target ${{ matrix.rust_target }} -p ft891-sim-cli ${{ matrix.cli_features }}
-      - name: Stage platform npm tarball and GitHub Release tarball
+      - name: Stage platform npm tarball and GitHub Release archive
+        shell: bash
         run: |
+          set -euo pipefail
           node scripts/stage-release.mjs \
             --platform ${{ matrix.platform }} \
             --release-dir target/${{ matrix.rust_target }}/release \
@@ -162,18 +179,23 @@ jobs:
           npm pack ./dist/release/npm/ft891-sim-${{ matrix.platform }} --pack-destination dist/release/npm-tarballs
       - name: Smoke-test packaged npm install on native hosts
         if: matrix.native_smoke
+        shell: bash
         run: |
+          set -euo pipefail
           cp dist/release/npm/ft891-sim-${{ matrix.platform }}/ft891sim.node dist/ft891sim.node
           node --test tests/napi.test.mjs
-          node --test tests/release.test.mjs
-      - uses: actions/upload-artifact@v4
+          if [[ "${{ matrix.publish_npm }}" == "true" ]]; then
+            node --test tests/release.test.mjs
+          fi
+      - uses: actions/upload-artifact@v7
+        if: matrix.publish_npm
         with:
           name: npm-${{ matrix.platform }}
           path: dist/release/npm-tarballs/*.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: github-${{ matrix.platform }}
-          path: dist/release/github/ft891-sim-*.tar.gz
+          path: dist/release/github/ft891-sim-*
 
   publish-github-release:
     needs: [validate, build-wasm, build-native]
@@ -183,15 +205,16 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v4
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
-      - uses: actions/download-artifact@v4
+          version: 2026.12.2
+          install_args: node
+      - uses: actions/download-artifact@v8
         with:
           pattern: github-*
           merge-multiple: true
           path: dist/release/github
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: dist/release
@@ -218,12 +241,12 @@ jobs:
       id-token: write
       contents: read
     steps:
-      # Omit registry-url so setup-node does not write an empty _authToken=${NODE_AUTH_TOKEN}
-      # into .npmrc that short-circuits npm 11+ OIDC Trusted Publishing.
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
-      - uses: actions/download-artifact@v4
+          version: 2026.12.2
+          install_args: node
+      - uses: actions/download-artifact@v8
         with:
           pattern: npm-*
           path: dist/npm-artifacts

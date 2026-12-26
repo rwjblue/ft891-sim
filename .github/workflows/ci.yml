@@ -14,9 +14,10 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
+          version: 2026.12.2
+          install_args: node
       - name: Install ALSA development headers for ft891-rig audio
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: cargo fmt --all -- --check
@@ -57,9 +58,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          node-version: "24"
+          version: 2026.12.2
+          install_args: node
       - name: Build and test Node-API addon on macOS
         run: |
           mkdir -p dist
@@ -67,3 +69,65 @@ jobs:
           cp target/release/libft891_sim_napi.dylib dist/ft891sim.node
           ls -lh dist/ft891sim.node
           FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs
+
+  napi-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          version: 2026.12.2
+          install_args: node
+      - name: Build and test Node-API addon, CLIs, and TUI on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo build --release -p ft891-sim-napi -p ft891-sim-ffi -p ft891-sim-tui
+          cargo build --release -p ft891-sim-cli --features audio
+          cp target/release/ft891_sim_napi.dll dist/ft891sim.node
+          ls -lh dist/ft891sim.node
+          FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs
+          target/release/ft891-rig.exe --help >/dev/null
+          target/release/ft891-tui.exe --help >/dev/null
+
+  stock-firmware-smoke:
+    name: Stock Firmware Tri-MCU Smoke (ubuntu-latest)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Check FT891_STOCK_TOKEN availability
+        id: stock
+        env:
+          HAS_STOCK_TOKEN: ${{ secrets.FT891_STOCK_TOKEN != '' }}
+        run: |
+          if [ "$HAS_STOCK_TOKEN" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::FT891_STOCK_TOKEN secret is not configured on this repository; skipping live stock firmware Tri-MCU smoke tests."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v6
+        if: steps.stock.outputs.enabled == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.stock.outputs.enabled == 'true'
+      - name: Download and verify stock firmware archive
+        if: steps.stock.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.FT891_STOCK_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download fixtures \
+            --repo rwjblue/ft-891-private-fixtures \
+            --pattern "FT-891_Firmware_Update_2022_12.zip" \
+            --output "$RUNNER_TEMP/ft891-stock.zip"
+          echo "24086acc014696e8641467b49657729b04eba60d59e05c4b37e23984a9bdaebc  $RUNNER_TEMP/ft891-stock.zip" | sha256sum -c -
+      - name: Run Tri-MCU Cranelift JIT + CAT + snapshot smoke test
+        if: steps.stock.outputs.enabled == 'true'
+        env:
+          FT891_STOCK_ZIP: ${{ runner.temp }}/ft891-stock.zip
+        run: cargo test --release -p ft891-sim-cli --bin ft891-rig stock_firmware_tri_mcu_smoke -- --nocapture
+      - name: Clean up stock firmware archive
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ft891-stock.zip"
