@@ -41,7 +41,7 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"F891SNAP";
 ///
 /// Bump whenever serialized fields or semantics change so stale cached snapshots
 /// are rejected cleanly.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 
 /// Upper bound (in bytes) for a single-slot Tri-MCU snapshot blob.
 pub const SNAPSHOT_MAX_BYTES: usize = 512 * 1024;
@@ -824,6 +824,7 @@ fn write_sci(w: &mut Writer<'_>, sci: &Sci) -> Result<(), SnapshotError> {
     w.put_u8(sci.scmr)?;
     w.put_bool(sci.tdr_written)?;
     w.put_bool(sci.tx_busy)?;
+    w.put_u8(sci.tx_shift)?;
     w.put_bytes(&sci.rx_fifo)?;
     w.put_u16(sci.rx_head)?;
     w.put_u16(sci.rx_tail)?;
@@ -834,6 +835,9 @@ fn write_sci(w: &mut Writer<'_>, sci: &Sci) -> Result<(), SnapshotError> {
     w.put_u16(sci.tx_count)?;
     w.put_u32(sci.tx_total)?;
     w.put_u32(sci.rx_total)?;
+    w.put_bool(sci.baud_accurate)?;
+    w.put_u64(sci.rx_baud_acc)?;
+    w.put_u64(sci.tx_baud_acc)?;
     Ok(())
 }
 
@@ -853,6 +857,7 @@ fn read_sci(r: &mut Reader<'_>, dst: Option<&mut Sci>) -> Result<(), SnapshotErr
     let scmr = r.read_u8()?;
     let tdr_written = r.read_bool()?;
     let tx_busy = r.read_bool()?;
+    let tx_shift = r.read_u8()?;
     let rx_fifo = r.take_bytes(SCI_FIFO_SIZE)?;
     let rx_head = r.read_u16()?;
     let rx_tail = r.read_u16()?;
@@ -863,6 +868,9 @@ fn read_sci(r: &mut Reader<'_>, dst: Option<&mut Sci>) -> Result<(), SnapshotErr
     let tx_count = r.read_u16()?;
     let tx_total = r.read_u32()?;
     let rx_total = r.read_u32()?;
+    let baud_accurate = r.read_bool()?;
+    let rx_baud_acc = r.read_u64()?;
+    let tx_baud_acc = r.read_u64()?;
     if usize::from(rx_head) >= SCI_FIFO_SIZE
         || usize::from(rx_tail) >= SCI_FIFO_SIZE
         || usize::from(rx_count) > SCI_FIFO_SIZE
@@ -888,6 +896,7 @@ fn read_sci(r: &mut Reader<'_>, dst: Option<&mut Sci>) -> Result<(), SnapshotErr
         sci.scmr = scmr;
         sci.tdr_written = tdr_written;
         sci.tx_busy = tx_busy;
+        sci.tx_shift = tx_shift;
         sci.rx_fifo.copy_from_slice(rx_fifo);
         sci.rx_head = rx_head;
         sci.rx_tail = rx_tail;
@@ -898,6 +907,9 @@ fn read_sci(r: &mut Reader<'_>, dst: Option<&mut Sci>) -> Result<(), SnapshotErr
         sci.tx_count = tx_count;
         sci.tx_total = tx_total;
         sci.rx_total = rx_total;
+        sci.baud_accurate = baud_accurate;
+        sci.rx_baud_acc = rx_baud_acc;
+        sci.tx_baud_acc = tx_baud_acc;
     }
     Ok(())
 }

@@ -1092,6 +1092,25 @@ impl RadioSim {
         Ok(())
     }
 
+    /// Enable or disable baud-accurate `MAIN SCI4` (CAT) UART pacing.
+    #[napi]
+    pub fn set_cat_baud_accurate(&mut self, enabled: bool) -> Result<()> {
+        self.session_mut()?.set_cat_baud_accurate(enabled);
+        Ok(())
+    }
+
+    /// Return whether baud-accurate `MAIN SCI4` (CAT) UART pacing is enabled.
+    #[napi]
+    pub fn cat_baud_accurate(&self) -> Result<bool> {
+        Ok(self.session()?.cat_baud_accurate())
+    }
+
+    /// Return the effective programmed `MAIN SCI4` (CAT) bit rate in bps.
+    #[napi]
+    pub fn cat_baud_rate_bps(&self) -> Result<u32> {
+        Ok(self.session()?.cat_baud_rate_bps())
+    }
+
     /// Configure WDT timeout overrides in milliseconds (`0` = hardware `TCSR.CKS` timing).
     #[napi]
     pub fn set_wdt_timeout(

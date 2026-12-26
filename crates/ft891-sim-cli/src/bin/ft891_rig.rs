@@ -85,6 +85,7 @@ struct RigConfig {
     enable_pty: bool,
     pty_link: Option<PathBuf>,
     tcp_cat: Option<String>,
+    cat_baud_accurate: bool,
     audio_out: String,
     audio_in: String,
     list_audio: bool,
@@ -118,6 +119,7 @@ impl Default for RigConfig {
             enable_pty: cfg!(unix),
             pty_link: None,
             tcp_cat: None,
+            cat_baud_accurate: false,
             audio_out: if cfg!(feature = "audio") {
                 "default".to_string()
             } else {
@@ -172,6 +174,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<RigConfig, Stri
             "--no-pty" => cfg.enable_pty = false,
             "--pty-link" => cfg.pty_link = Some(PathBuf::from(next_val("--pty-link", &mut it)?)),
             "--tcp-cat" => cfg.tcp_cat = Some(next_val("--tcp-cat", &mut it)?),
+            "--cat-baud-accurate" => cfg.cat_baud_accurate = true,
             "--audio-out" => cfg.audio_out = next_val("--audio-out", &mut it)?,
             "--audio-in" => cfg.audio_in = next_val("--audio-in", &mut it)?,
             "--scene" => {
@@ -283,6 +286,7 @@ CAT & AUDIO INTERFACES:
   --pty / --no-pty       Expose virtual Unix serial PTY (default: on on Unix)
   --pty-link <path>      Maintain a stable symlink to the allocated PTY device
   --tcp-cat <host:port>  Expose raw FT-891 CAT over TCP (e.g. 127.0.0.1:4532)
+  --cat-baud-accurate    Pace MAIN SCI4 CAT UART by programmed SMR/BRR baud rate (4800–38400 bps)
   --audio-out <spec>     OS output device ('default', 'none', or substring; requires --features audio)
   --audio-in <spec>      OS input device ('default', 'none', or substring; requires --features audio)
   --list-audio           List available CoreAudio/ALSA/WASAPI devices and exit (requires --features audio)
@@ -505,6 +509,9 @@ fn run_rig(cfg: &RigConfig) -> Result<(), String> {
     }
 
     // Fast-forward radio power-on boot.
+    if cfg.cat_baud_accurate {
+        board.set_cat_baud_accurate(true);
+    }
     let boot_start = Instant::now();
     let mut booted_ms = 0u32;
     while booted_ms < cfg.boot_ms && !CTRL_C_FLAG.load(Ordering::Relaxed) {

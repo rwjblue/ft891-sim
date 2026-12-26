@@ -296,6 +296,11 @@ fn lifecycle_status_cat_lcd_fram_dsp_and_null_guards() {
     ft891_sim_set_fc50_load(h, 25, 12, 400);
     ft891_sim_set_atas(h, 1, 200_000, 13, 30, 1);
     ft891_sim_set_rf_scope(h, 0);
+    assert_eq!(ft891_sim_cat_baud_accurate(h), 0);
+    ft891_sim_set_cat_baud_accurate(h, 1);
+    assert_eq!(ft891_sim_cat_baud_accurate(h), 1);
+    ft891_sim_set_cat_baud_accurate(h, 0);
+    assert_eq!(ft891_sim_cat_baud_accurate(h), 0);
     ft891_sim_set_wdt_timeout(h, 500, 600);
     ft891_sim_set_meters(h, 100, 0x8a, 0x70, 0x10, 0x30, 0x40, 0x22);
     ft891_sim_set_dvs_playback(h, 1200, 0b11100);

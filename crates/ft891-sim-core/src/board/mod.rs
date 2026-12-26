@@ -248,6 +248,12 @@ pub enum BoardFault {
     },
 }
 
+/// H8SX/1653 peripheral clock (`Pφ`) on the FT-891 MAIN board (`11.0592 MHz * 4 / 2`).
+///
+/// With asynchronous `SMR.CKS = 0` (`n = 0`), `BRR = 0x8e`, `0x47`, `0x23`, and `0x11`
+/// produce 4834 (4800), 9600, 19200, and 38400 bps respectively.
+pub const SCI_P_PHI_HZ: u64 = 22_118_400;
+
 /// Virtual H8SX SCI UART channel (`SMR`/`BRR`/`SCR`/`TDR`/`SSR`/`RDR`/`SCMR`).
 #[derive(Clone, Debug)]
 pub struct Sci {
@@ -282,6 +288,8 @@ pub struct Sci {
     pub tdr_written: bool,
     /// `true` while shift-out is pending before `TDRE` returns to 1.
     pub tx_busy: bool,
+    /// Latched outgoing byte held in the TX shift register while `baud_accurate && tx_busy`.
+    pub tx_shift: u8,
 
     /// RX FIFO ring buffer.
     pub rx_fifo: [u8; SCI_FIFO_SIZE],
@@ -305,6 +313,14 @@ pub struct Sci {
     pub tx_total: u32,
     /// Cumulative bytes received into `RDR`.
     pub rx_total: u32,
+    /// When `true`, pace `RX` (`rx_fifo -> RDR`) and `TX` (`tx_busy -> TDRE`)
+    /// using the programmed `SMR`/`BRR` baud rate and frame width (`SCI_P_PHI_HZ`).
+    /// Default `false` advances one byte per simulation slice (~16 bytes/ms).
+    pub baud_accurate: bool,
+    /// Accumulated `Pφ` numerator ticks toward the next RX byte delivery.
+    pub rx_baud_acc: u64,
+    /// Accumulated `Pφ` numerator ticks toward completing the active TX byte.
+    pub tx_baud_acc: u64,
 }
 
 impl Sci {
@@ -325,6 +341,7 @@ impl Sci {
             scmr: 0,
             tdr_written: false,
             tx_busy: false,
+            tx_shift: 0,
             rx_fifo: [0; SCI_FIFO_SIZE],
             rx_head: 0,
             rx_tail: 0,
@@ -335,6 +352,9 @@ impl Sci {
             tx_count: 0,
             tx_total: 0,
             rx_total: 0,
+            baud_accurate: false,
+            rx_baud_acc: 0,
+            tx_baud_acc: 0,
         }
     }
 
@@ -363,6 +383,7 @@ impl Sci {
         self.scmr = 0xf2;
         self.tdr_written = false;
         self.tx_busy = false;
+        self.tx_shift = 0;
         self.rx_fifo.fill(0);
         self.rx_head = 0;
         self.rx_tail = 0;
@@ -373,6 +394,8 @@ impl Sci {
         self.tx_count = 0;
         self.tx_total = 0;
         self.rx_total = 0;
+        self.rx_baud_acc = 0;
+        self.tx_baud_acc = 0;
     }
 
     fn reset(&mut self) {
@@ -462,6 +485,10 @@ impl Sci {
                     self.ssr |= SCI_SSR_TDRE | SCI_SSR_TEND;
                     self.tdr_written = false;
                     self.tx_busy = false;
+                    self.tx_baud_acc = 0;
+                }
+                if (val & SCI_SCR_RE) == 0 {
+                    self.rx_baud_acc = 0;
                 }
             }
             SCI_TDR => {
@@ -474,7 +501,11 @@ impl Sci {
                     self.ssr &= !(SCI_SSR_TDRE | SCI_SSR_TEND);
                     self.tx_busy = true;
                     if (self.scr & SCI_SCR_TE) != 0 {
-                        self.push_tx(self.tdr);
+                        if self.baud_accurate {
+                            self.tx_shift = self.tdr;
+                        } else {
+                            self.push_tx(self.tdr);
+                        }
                     }
                 }
                 if (val & SCI_SSR_RDRF) == 0 {
@@ -487,17 +518,81 @@ impl Sci {
         }
     }
 
-    fn advance_hw(&mut self) {
-        if self.tx_busy {
-            self.tx_busy = false;
-            self.ssr |= SCI_SSR_TDRE | SCI_SSR_TEND;
+    /// Asynchronous wire frame width in bits from `SMR` (`start + data + parity + stop`).
+    #[must_use]
+    pub const fn frame_bits(&self) -> u64 {
+        let data = if (self.smr & 0x40) != 0 { 7 } else { 8 };
+        let parity = if (self.smr & 0x20) != 0 { 1 } else { 0 };
+        let stop = if (self.smr & 0x08) != 0 { 2 } else { 1 };
+        1 + data + parity + stop
+    }
+
+    /// Effective asynchronous bit rate in bits per second from `SMR.CKS` and `BRR`.
+    #[must_use]
+    pub const fn baud_rate_bps(&self) -> u32 {
+        let cks = (self.smr & 0x03) as u32;
+        let div = (32u64 << (2 * cks)) * (self.brr as u64 + 1);
+        (SCI_P_PHI_HZ / div) as u32
+    }
+
+    const fn byte_period_ticks(&self, slices_per_ms: u32) -> u64 {
+        let cks = (self.smr & 0x03) as u32;
+        let cycles_per_byte = self.frame_bits() * (32u64 << (2 * cks)) * (self.brr as u64 + 1);
+        let slices_per_sec = (if slices_per_ms == 0 {
+            1u64
+        } else {
+            slices_per_ms as u64
+        }) * 1_000;
+        cycles_per_byte * slices_per_sec
+    }
+
+    fn advance_hw(&mut self, slices_per_ms: u32) {
+        if !self.baud_accurate {
+            if self.tx_busy {
+                self.tx_busy = false;
+                self.ssr |= SCI_SSR_TDRE | SCI_SSR_TEND;
+            }
+            if (self.scr & SCI_SCR_RE) != 0 && (self.ssr & SCI_SSR_RDRF) == 0 && self.rx_count > 0 {
+                self.rdr = self.rx_fifo[usize::from(self.rx_head)];
+                self.rx_head = ((usize::from(self.rx_head) + 1) % SCI_FIFO_SIZE) as u16;
+                self.rx_count -= 1;
+                self.rx_total = self.rx_total.wrapping_add(1);
+                self.ssr |= SCI_SSR_RDRF;
+            }
+            return;
         }
-        if (self.scr & SCI_SCR_RE) != 0 && (self.ssr & SCI_SSR_RDRF) == 0 && self.rx_count > 0 {
-            self.rdr = self.rx_fifo[usize::from(self.rx_head)];
-            self.rx_head = ((usize::from(self.rx_head) + 1) % SCI_FIFO_SIZE) as u16;
-            self.rx_count -= 1;
-            self.rx_total = self.rx_total.wrapping_add(1);
-            self.ssr |= SCI_SSR_RDRF;
+
+        let threshold = self.byte_period_ticks(slices_per_ms);
+        if self.tx_busy {
+            self.tx_baud_acc = self.tx_baud_acc.saturating_add(SCI_P_PHI_HZ);
+            if self.tx_baud_acc >= threshold {
+                self.tx_baud_acc = (self.tx_baud_acc - threshold).min(threshold);
+                self.tx_busy = false;
+                self.ssr |= SCI_SSR_TDRE | SCI_SSR_TEND;
+                if (self.scr & SCI_SCR_TE) != 0 {
+                    self.push_tx(self.tx_shift);
+                }
+            }
+        } else {
+            self.tx_baud_acc = 0;
+        }
+
+        if (self.scr & SCI_SCR_RE) != 0 && self.rx_count > 0 {
+            self.rx_baud_acc = self.rx_baud_acc.saturating_add(SCI_P_PHI_HZ);
+            if (self.ssr & SCI_SSR_RDRF) == 0 {
+                if self.rx_baud_acc >= threshold {
+                    self.rx_baud_acc = (self.rx_baud_acc - threshold).min(threshold);
+                    self.rdr = self.rx_fifo[usize::from(self.rx_head)];
+                    self.rx_head = ((usize::from(self.rx_head) + 1) % SCI_FIFO_SIZE) as u16;
+                    self.rx_count -= 1;
+                    self.rx_total = self.rx_total.wrapping_add(1);
+                    self.ssr |= SCI_SSR_RDRF;
+                }
+            } else {
+                self.rx_baud_acc = self.rx_baud_acc.min(threshold);
+            }
+        } else {
+            self.rx_baud_acc = 0;
         }
     }
 }
@@ -1832,6 +1927,16 @@ impl Board {
         self.atas.swr10 = atas_compute_swr10(self.atas.pos_um, freq_hz, self.atas.min_swr10);
     }
 
+    fn drain_sci4_tx_to_cat_out(&mut self) {
+        while let Some(b) = self.main_sci4.pop_tx() {
+            if usize::from(self.cat_out_count) < CAT_FIFO_SIZE {
+                self.cat_out[usize::from(self.cat_out_tail)] = b;
+                self.cat_out_tail = ((usize::from(self.cat_out_tail) + 1) % CAT_FIFO_SIZE) as u16;
+                self.cat_out_count += 1;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn pump_wires(&mut self) {
         let m_sci5_run = !self.main_mcu.mstp_sci5();
@@ -1935,14 +2040,7 @@ impl Board {
 
         // MAIN SCI4 -> Host CAT ring
         if m_sci4_run {
-            while let Some(b) = self.main_sci4.pop_tx() {
-                if usize::from(self.cat_out_count) < CAT_FIFO_SIZE {
-                    self.cat_out[usize::from(self.cat_out_tail)] = b;
-                    self.cat_out_tail =
-                        ((usize::from(self.cat_out_tail) + 1) % CAT_FIFO_SIZE) as u16;
-                    self.cat_out_count += 1;
-                }
-            }
+            self.drain_sci4_tx_to_cat_out();
         }
 
         // MAIN SCI6 <-> Virtual FC-50 external tuner
@@ -2278,8 +2376,8 @@ impl Board {
                 self.step_dsp_slice(s, slices, dsp_aot.as_deref_mut())?;
 
                 self.pump_wires();
-                self.service_main_scis(s);
-                self.service_panel_sci();
+                self.service_main_scis(s, slices);
+                self.service_panel_sci(slices);
 
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
@@ -2420,11 +2518,16 @@ impl Board {
                 self.pump_wires();
                 self.service_main_scis_observed(
                     s,
+                    slices,
                     main_obs.as_deref_mut(),
                     cpu_sink.as_deref_mut(),
                     fram_sink.as_deref_mut(),
                 );
-                self.service_panel_sci_observed(panel_obs.as_deref_mut(), cpu_sink.as_deref_mut());
+                self.service_panel_sci_observed(
+                    slices,
+                    panel_obs.as_deref_mut(),
+                    cpu_sink.as_deref_mut(),
+                );
 
                 if cpu_faulted(&self.main_cpu) || cpu_faulted(&self.panel_cpu) {
                     return Err(self.fault_err());
@@ -2661,21 +2764,24 @@ impl Board {
         }
     }
 
-    fn service_main_scis(&mut self, s: u32) {
+    fn service_main_scis(&mut self, s: u32, slices: u32) {
         if cpu_faulted(&self.main_cpu) {
             return;
         }
         if !self.main_mcu.sci_stopped(&self.main_sci5) {
-            self.main_sci5.advance_hw();
+            self.main_sci5.advance_hw(slices);
         }
         if !self.main_mcu.sci_stopped(&self.main_sci2) {
-            self.main_sci2.advance_hw();
+            self.main_sci2.advance_hw(slices);
         }
         if !self.main_mcu.sci_stopped(&self.main_sci4) {
-            self.main_sci4.advance_hw();
+            self.main_sci4.advance_hw(slices);
+            if self.main_sci4.baud_accurate {
+                self.drain_sci4_tx_to_cat_out();
+            }
         }
         if !self.main_mcu.sci_stopped(&self.main_sci6) {
-            self.main_sci6.advance_hw();
+            self.main_sci6.advance_hw(slices);
         }
         let base_idx = ((self.sim_ms as u32).wrapping_add(s)) & 3;
         for k in 0..4u32 {
@@ -2696,6 +2802,7 @@ impl Board {
     fn service_main_scis_observed<'c, 'f>(
         &mut self,
         s: u32,
+        slices: u32,
         mut main_obs: Option<&mut H8sxObserver>,
         mut cpu_sink: Option<&mut (dyn ObsSink + 'c)>,
         mut fram_sink: Option<&mut (dyn FnMut(FramObsEvent) + 'f)>,
@@ -2704,16 +2811,19 @@ impl Board {
             return;
         }
         if !self.main_mcu.sci_stopped(&self.main_sci5) {
-            self.main_sci5.advance_hw();
+            self.main_sci5.advance_hw(slices);
         }
         if !self.main_mcu.sci_stopped(&self.main_sci2) {
-            self.main_sci2.advance_hw();
+            self.main_sci2.advance_hw(slices);
         }
         if !self.main_mcu.sci_stopped(&self.main_sci4) {
-            self.main_sci4.advance_hw();
+            self.main_sci4.advance_hw(slices);
+            if self.main_sci4.baud_accurate {
+                self.drain_sci4_tx_to_cat_out();
+            }
         }
         if !self.main_mcu.sci_stopped(&self.main_sci6) {
-            self.main_sci6.advance_hw();
+            self.main_sci6.advance_hw(slices);
         }
         let base_idx = ((self.sim_ms as u32).wrapping_add(s)) & 3;
         for k in 0..4u32 {
@@ -2913,11 +3023,11 @@ impl Board {
     }
 
     #[allow(clippy::similar_names)]
-    fn service_panel_sci(&mut self) {
+    fn service_panel_sci(&mut self, slices: u32) {
         if self.panel_mcu.mstp_sci4() || cpu_faulted(&self.panel_cpu) {
             return;
         }
-        self.panel_sci4.advance_hw();
+        self.panel_sci4.advance_hw(slices);
         let (vec_rxi, vec_txi, ipr_off, ipr_shift) = (
             self.panel_sci4.vec_rxi,
             self.panel_sci4.vec_txi,
@@ -2982,13 +3092,14 @@ impl Board {
     #[allow(clippy::similar_names)]
     fn service_panel_sci_observed<'c>(
         &mut self,
+        slices: u32,
         mut panel_obs: Option<&mut H8sxObserver>,
         mut cpu_sink: Option<&mut (dyn ObsSink + 'c)>,
     ) {
         if self.panel_mcu.mstp_sci4() || cpu_faulted(&self.panel_cpu) {
             return;
         }
-        self.panel_sci4.advance_hw();
+        self.panel_sci4.advance_hw(slices);
         let (cpu, mut pbus) = self.split_panel();
         let (vec_rxi, vec_txi, ipr_off, ipr_shift) = (
             pbus.sci4.vec_rxi,
@@ -3272,6 +3383,43 @@ impl Board {
     }
 
     // --- Virtual CAT UART (MAIN SCI4) ---
+
+    /// Enable or disable baud-accurate `MAIN SCI4` (CAT) UART pacing.
+    ///
+    /// When `false` (default), `MAIN SCI4` transfers one byte per simulation slice
+    /// (~16 bytes/ms) for fast acceptance testing. When `true`, `RX` and `TX` byte
+    /// delivery honors the programmed `SMR`/`BRR` bit rate and frame width
+    /// (e.g., 4800–38400 bps 8N2). Preserved across [`Self::reset`].
+    pub fn set_cat_baud_accurate(&mut self, enabled: bool) {
+        if self.main_sci4.baud_accurate != enabled && self.main_sci4.tx_busy {
+            if self.main_sci4.baud_accurate && (self.main_sci4.scr & SCI_SCR_TE) != 0 {
+                // Flush the latched in-flight TX byte when leaving baud-accurate mode.
+                self.main_sci4.push_tx(self.main_sci4.tx_shift);
+                if !self.main_mcu.mstp_sci4() {
+                    self.drain_sci4_tx_to_cat_out();
+                }
+            }
+            // Complete the in-flight TX byte cleanly so enabling baud-accurate mode
+            // never re-enqueues a fast-mode byte that was already pushed to tx_fifo.
+            self.main_sci4.tx_busy = false;
+            self.main_sci4.ssr |= SCI_SSR_TDRE | SCI_SSR_TEND;
+        }
+        self.main_sci4.baud_accurate = enabled;
+        self.main_sci4.rx_baud_acc = 0;
+        self.main_sci4.tx_baud_acc = 0;
+    }
+
+    /// Return whether baud-accurate `MAIN SCI4` (CAT) pacing is enabled.
+    #[must_use]
+    pub const fn cat_baud_accurate(&self) -> bool {
+        self.main_sci4.baud_accurate
+    }
+
+    /// Return the effective programmed `MAIN SCI4` (CAT) bit rate in bits per second.
+    #[must_use]
+    pub const fn cat_baud_rate_bps(&self) -> u32 {
+        self.main_sci4.baud_rate_bps()
+    }
 
     /// Write raw ASCII bytes into `MAIN SCI4` CAT RX FIFO.
     pub fn cat_write(&mut self, data: &[u8]) -> usize {

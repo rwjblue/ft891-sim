@@ -167,10 +167,10 @@ test("ABI constants, version, and stateSize match FFI contract", () => {
   assert.equal(FRAM_SIZE, 32_768);
   assert.equal(FLASH_SIZE, 393_216);
   assert.equal(RAM_SIZE, 40_960);
-  assert.equal(stateSize(), 924_739);
+  assert.equal(stateSize(), 924_829);
 
   const sim = new RadioSim();
-  assert.equal(sim.stateSize(), 924_739);
+  assert.equal(sim.stateSize(), 924_829);
   sim.close();
 });
 
@@ -198,7 +198,7 @@ test("lifecycle close(), Symbol.dispose, and closed-handle error guards", () => 
     using scoped = new RadioSim();
     disposedRef = scoped;
     assert.equal(scoped.isClosed, false);
-    assert.equal(scoped.stateSize(), 924_739);
+    assert.equal(scoped.stateSize(), 924_829);
   }
   // Idempotent second dispose and error on post-dispose calls
   disposedRef[Symbol.dispose]();
@@ -679,4 +679,18 @@ test("Tri-MCU DSP loading, options, PCM audio, L2/DVS NOR reads, and detach", ()
   sim.detachDsp();
   sim.loadDsp(dat);
   assert.equal(sim.getDspRtStatus().attached, true);
+});
+
+test("RadioSim setCatBaudAccurate toggles baud-accurate CAT UART pacing and survives snapshot/restore", () => {
+  const sim = new RadioSim(idleFlash(), idleFlash());
+  assert.equal(sim.catBaudAccurate(), false);
+  sim.setCatBaudAccurate(true);
+  assert.equal(sim.catBaudAccurate(), true);
+  assert.ok(sim.catBaudRateBps() > 0);
+  const snap = sim.snapshot();
+  sim.setCatBaudAccurate(false);
+  assert.equal(sim.catBaudAccurate(), false);
+  sim.restore(snap);
+  assert.equal(sim.catBaudAccurate(), true);
+  sim.close();
 });

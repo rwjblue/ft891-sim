@@ -1393,3 +1393,116 @@ fn dsp_gp0_9_tx_carrier_gate_tracks_ph2_and_board_audio_helpers() {
         "expected I/Q FFT peak on MAIN AN3 at 14.036 MHz (peak={peak_an3}, floor={floor_an3})"
     );
 }
+
+#[test]
+fn cat_sci4_baud_accurate_pacing_and_snapshot_roundtrip() {
+    // Verify exact FT-891 Menu 05-06 CAT RATE (8N2, SMR=0x08) baud rate math.
+    let mut b = new_test_board();
+    assert!(!b.cat_baud_accurate());
+    b.main_sci4.smr = 0x08; // 8N2 (11 bits/frame), CKS=0
+    assert_eq!(b.main_sci4.frame_bits(), 11);
+
+    for &(brr, expected_bps) in &[(0x8e, 4833), (0x47, 9600), (0x23, 19200), (0x11, 38400)] {
+        b.main_sci4.brr = brr;
+        assert_eq!(b.cat_baud_rate_bps(), expected_bps, "BRR=0x{brr:02x}");
+    }
+
+    // Minimal MAIN loop: whenever SCI4 RDRF is set, read RDR -> write TDR -> clear RDRF & TDRE.
+    // Even simpler: drive SCI4 directly through Board::step_ms with a trivial MAIN NOP loop and
+    // verify RX delivery & TX completion timing at 4800 bps vs 38400 bps.
+    let mut rom = vec![0xffu8; 0x0500];
+    put_be32(&mut rom, 0, 0x0000_0400);
+    // 0x0400: bra -2 (0x40 0xfe) — tight idle loop (no SCI4 ISR enabled, we poll RDRF/TDRE)
+    rom[0x0400] = 0x40;
+    rom[0x0401] = 0xfe;
+    b.load_main_flash(&rom);
+    b.load_panel_flash(&rom);
+    b.set_cat_baud_accurate(true);
+    b.reset();
+    // Preserved across Board::reset()!
+    assert!(b.cat_baud_accurate());
+
+    // Enable SCI4 module clock, configure 8N2 @ 4800 bps (BRR=0x8e -> ~2.276 ms/byte), RE+TE on.
+    b.main_bus_write8(0x00ff_fdca, 0x00); // MSTPCRB = 0
+    b.main_bus_write8(0x00ff_fe90, 0x08); // SMR = 8N2
+    b.main_bus_write8(0x00ff_fe91, 0x8e); // BRR = 4800 bps
+    b.main_bus_write8(0x00ff_fe92, 0x30); // SCR = TE | RE (no IRQ)
+
+    assert_eq!(b.cat_write(b"FA;"), 3);
+    // After 1 ms (< 2.276 ms/byte), first byte must NOT have arrived in RDR yet.
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.main_sci4.rx_total, 0);
+    // After 2 more ms (3 ms total > 2.276 ms), exactly 1 byte ('F') should have arrived.
+    assert!(b.step_ms(2).is_ok());
+    assert_eq!(b.main_sci4.rx_total, 1);
+    assert_eq!(b.main_bus_read8(0x00ff_fe95), b'F');
+    // Clear RDRF and verify byte 2 ('A') arrives around 4.55 ms total (2 ms later).
+    b.main_bus_write8(0x00ff_fe94, 0x00);
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.main_sci4.rx_total, 1);
+    assert!(b.step_ms(2).is_ok());
+    assert_eq!(b.main_sci4.rx_total, 2);
+    assert_eq!(b.main_bus_read8(0x00ff_fe95), b'A');
+    b.main_bus_write8(0x00ff_fe94, 0x00);
+
+    // TX pacing at 4800 bps: writing TDR + clearing TDRE holds BOTH tx_busy and
+    // host-visible cat_read output for ~2.276 ms until the wire frame completes.
+    b.main_bus_write8(0x00ff_fe93, b'?');
+    b.main_bus_write8(0x00ff_fe94, 0x00); // clears TDRE -> tx_busy = true
+    assert!(b.step_ms(1).is_ok());
+    assert!(b.main_sci4.tx_busy);
+    let mut tx_out = [0u8; 8];
+    assert_eq!(
+        b.cat_read(&mut tx_out),
+        0,
+        "byte must not appear in cat_read before 4800 bps frame completes"
+    );
+    assert!(b.step_ms(2).is_ok());
+    assert!(!b.main_sci4.tx_busy);
+    let n_tx = b.cat_read(&mut tx_out);
+    assert_eq!(&tx_out[..n_tx], b"?");
+
+    // The 3rd queued RX byte (';') arrived during that 3 ms window.
+    assert_eq!(b.main_sci4.rx_total, 3);
+    assert_eq!(b.main_bus_read8(0x00ff_fe95), b';');
+    b.main_bus_write8(0x00ff_fe94, 0x00); // clear RDRF
+
+    // Verify slices_per_ms = 0 (effective 16 slices/ms) uses the normalized slice count.
+    b.slices_per_ms = 0;
+    assert_eq!(b.cat_write(b"Z"), 1);
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(
+        b.main_sci4.rx_total, 3,
+        "slices_per_ms=0 must still pace at 4800 bps (not 16x fast)"
+    );
+    b.slices_per_ms = 16;
+
+    // Switch to 38400 bps (BRR=0x11 -> ~0.286 ms/byte): 'Z' arrives within 1 ms!
+    b.main_bus_write8(0x00ff_fe91, 0x11);
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.main_sci4.rx_total, 4);
+    assert_eq!(b.main_bus_read8(0x00ff_fe95), b'Z');
+
+    // Snapshot export/import preserves baud_accurate and accumulators.
+    let mut snap = vec![0u8; crate::snapshot::SNAPSHOT_MAX_BYTES];
+    let n = b.export_snapshot_into(&mut snap).unwrap();
+    let mut b2 = new_test_board();
+    b2.load_main_flash(&rom);
+    b2.load_panel_flash(&rom);
+    assert!(!b2.cat_baud_accurate());
+    b2.import_snapshot(&snap[..n]).unwrap();
+    assert!(b2.cat_baud_accurate());
+    assert_eq!(b2.cat_baud_rate_bps(), 38400);
+
+    // Toggling fast -> baud-accurate while tx_busy is set must NOT inject a duplicate/stale byte.
+    b2.set_cat_baud_accurate(false);
+    b2.main_bus_write8(0x00ff_fe93, b'!');
+    b2.main_bus_write8(0x00ff_fe94, 0x00); // fast mode already enqueued '!' with tx_busy=true
+    assert!(b2.main_sci4.tx_busy);
+    b2.set_cat_baud_accurate(true);
+    assert!(!b2.main_sci4.tx_busy);
+    assert!(b2.step_ms(2).is_ok());
+    let mut out = [0u8; 8];
+    let got = b2.cat_read(&mut out);
+    assert_eq!(&out[..got], b"!");
+}

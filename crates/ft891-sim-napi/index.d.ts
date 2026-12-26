@@ -284,6 +284,9 @@ export declare class RadioSim implements Disposable {
     overcurrent?: boolean | null,
   ): void;
   setRfScope(enabled: boolean): void;
+  setCatBaudAccurate(enabled: boolean): void;
+  catBaudAccurate(): boolean;
+  catBaudRateBps(): number;
   setWdtTimeout(mainTimeoutMs: number, panelTimeoutMs?: number | null): void;
   setMeters(
     smeterRaw: number,
