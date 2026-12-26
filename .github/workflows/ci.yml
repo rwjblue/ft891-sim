@@ -97,17 +97,33 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - name: Check FT891_STOCK_TOKEN availability
+      - name: Check stock firmware credentials availability
         id: stock
         env:
+          HAS_APP_ID: ${{ vars.FT891_APP_CLIENT_ID != '' }}
+          HAS_APP_KEY: ${{ secrets.FT891_APP_PRIVATE_KEY != '' }}
           HAS_STOCK_TOKEN: ${{ secrets.FT891_STOCK_TOKEN != '' }}
         run: |
-          if [ "$HAS_STOCK_TOKEN" = "true" ]; then
+          if [ "$HAS_APP_ID" = "true" ] && [ "$HAS_APP_KEY" = "true" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "use_app=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_STOCK_TOKEN" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "use_app=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::FT891_STOCK_TOKEN secret is not configured on this repository; skipping live stock firmware Tri-MCU smoke tests."
+            echo "::notice::FT891_APP_CLIENT_ID/FT891_APP_PRIVATE_KEY (or FT891_STOCK_TOKEN) not configured on this repository; skipping live stock firmware Tri-MCU smoke tests."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "use_app=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Mint read-only GitHub App token for stock fixtures
+        id: app-token
+        if: steps.stock.outputs.use_app == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.FT891_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FT891_APP_PRIVATE_KEY }}
+          repositories: ft-891-private-fixtures
+          permission-contents: read
       - uses: actions/checkout@v6
         if: steps.stock.outputs.enabled == 'true'
       - uses: dtolnay/rust-toolchain@stable
@@ -115,7 +131,7 @@ jobs:
       - name: Download and verify stock firmware archive
         if: steps.stock.outputs.enabled == 'true'
         env:
-          GH_TOKEN: ${{ secrets.FT891_STOCK_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.FT891_STOCK_TOKEN }}
         run: |
           set -euo pipefail
           gh release download fixtures \
