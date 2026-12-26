@@ -110,12 +110,12 @@ jobs:
       matrix:
         include:
           - platform: darwin-arm64
-            os: macos-14
+            os: macos-latest
             rust_target: aarch64-apple-darwin
             native_smoke: true
             cli_features: "--features audio"
           - platform: darwin-x64
-            os: macos-14
+            os: macos-latest
             rust_target: x86_64-apple-darwin
             native_smoke: false
             cli_features: "--features audio"
@@ -215,10 +215,11 @@ jobs:
       id-token: write
       contents: read
     steps:
+      # Omit registry-url so setup-node does not write an empty _authToken=${NODE_AUTH_TOKEN}
+      # into .npmrc that short-circuits npm 11+ OIDC Trusted Publishing.
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
       - uses: actions/download-artifact@v4
         with:
           pattern: npm-*
