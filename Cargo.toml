@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/rwjblue/ft891-sim"
@@ -20,9 +20,9 @@ readme = "README.md"
 rust-version = "1.85"
 
 [workspace.dependencies]
-ft891-sim-core = { version = "0.2.0", path = "crates/ft891-sim-core", default-features = false }
-ft891-sim-jit = { version = "0.2.0", path = "crates/ft891-sim-jit" }
-ft891-sim-session = { version = "0.2.0", path = "crates/ft891-sim-session" }
+ft891-sim-core = { version = "0.2.1", path = "crates/ft891-sim-core", default-features = false }
+ft891-sim-jit = { version = "0.2.1", path = "crates/ft891-sim-jit" }
+ft891-sim-session = { version = "0.2.1", path = "crates/ft891-sim-session" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
