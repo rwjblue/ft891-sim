@@ -548,6 +548,7 @@ version = "0.3.0"
 dependencies = [
  "ft891-sim-core",
  "ft891-sim-jit",
+ "miniz_oxide",
 ]
 
 [[package]]

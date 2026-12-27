@@ -151,6 +151,8 @@ export function stageRootPackage({ root = REPO_ROOT, outDir, wasmPath }) {
     "wasm.d.ts",
     "c674x_wasm_jit.js",
     "c674x_wasm_jit.d.ts",
+    "testing.mjs",
+    "testing.d.ts",
   ]) {
     copyFileSync(path.join(pkgSrc, name), path.join(npmDir, name));
   }

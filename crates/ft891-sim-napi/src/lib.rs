@@ -8,11 +8,17 @@
 // by value as required by `FromNapiValue`.
 #![allow(clippy::needless_pass_by_value)]
 
+use std::str::FromStr;
+
 use ft891_sim_session::{
-    DspCmd, DspOptions, DspRtStatus, DspSummary, DvsState, RestoreError, RxFilter, SessionObsEvent,
-    SessionObsRule, SessionObsStatus, SimSession, SimStatus, StepOutcome, snapshot, types,
+    DspCmd, DspOptions, DspRtStatus, DspSummary, DvsState, LcdPngError, LcdPngOptions,
+    LcdStripFrame, LcdStripLayout, LcdStripOptions, LcdTheme, RestoreError, RxFilter,
+    SessionObsEvent, SessionObsRule, SessionObsStatus, SimSession, SimStatus, StepOutcome,
+    snapshot, types,
 };
-use napi::bindgen_prelude::{BigInt, Either, Error, Int32Array, Result, Status, Uint8Array};
+use napi::bindgen_prelude::{
+    BigInt, Buffer, Either, Error, Int32Array, Result, Status, Uint8Array,
+};
 use napi_derive::napi;
 
 /// Maximum allowed byte length for a single bulk memory read from JavaScript (4 MiB).
@@ -198,6 +204,159 @@ pub fn abi_version() -> u32 {
 #[napi]
 pub fn state_size() -> u32 {
     SimSession::state_size() as u32
+}
+
+/// Options for rendering a single FT-891 LCD framebuffer to PNG.
+#[napi(object)]
+#[derive(Clone, Debug, Default)]
+pub struct JsLcdPngOptions {
+    /// Integer pixel scale factor (`1..=8`, default `4`).
+    pub scale: Option<f64>,
+    /// Draw the dark `#1B2026` radio bezel and `#343C46` 1px inner frame (default `true`).
+    pub bezel: Option<bool>,
+    /// LCD color theme: `"monochrome"` (default), `"monochrome-dim"`, `"monochrome-off"`, or `"amber"`.
+    pub theme: Option<String>,
+    /// Optional short ASCII caption rendered in the top bezel strip.
+    pub label: Option<String>,
+}
+
+/// Single frame entry passed to [`render_lcd_strip_png`].
+#[napi(object)]
+pub struct JsLcdStripFrame {
+    /// `960`-byte FT-891 LCD framebuffer (`6` pages x `160` columns, LSB = top pixel).
+    pub fb: Uint8Array,
+    /// Optional short ASCII caption rendered in this frame's top bezel strip.
+    pub label: Option<String>,
+    /// Optional per-frame LCD theme override (`"monochrome"`, `"monochrome-dim"`, `"monochrome-off"`, or `"amber"`).
+    pub theme: Option<String>,
+}
+
+/// Options for rendering a multi-frame comparison strip with [`render_lcd_strip_png`].
+#[napi(object)]
+#[derive(Clone, Debug, Default)]
+pub struct JsLcdStripOptions {
+    /// Integer pixel scale factor (`1..=8`, default `4`).
+    pub scale: Option<f64>,
+    /// Draw the dark `#1B2026` radio bezel and `#343C46` 1px inner frame (default `true`).
+    pub bezel: Option<bool>,
+    /// Default LCD color theme for frames without a per-frame override (default `"monochrome"`).
+    pub theme: Option<String>,
+    /// Strip arrangement: `"vertical"` (default) or `"horizontal"`.
+    pub layout: Option<String>,
+    /// Divider gap in pixels between frames (`0..=64`, default `4`).
+    pub gap: Option<f64>,
+}
+
+fn map_lcd_png_err(err: LcdPngError) -> Error {
+    Error::new(Status::InvalidArg, err.to_string())
+}
+
+fn parse_js_scale(value: f64) -> Result<u8> {
+    let min = f64::from(ft891_sim_session::MIN_SCALE);
+    let max = f64::from(ft891_sim_session::MAX_SCALE);
+    if !value.is_finite() || value.fract() != 0.0 || value < min || value > max {
+        return Err(Error::new(
+            Status::InvalidArg,
+            format!(
+                "invalid LCD PNG scale {value}: expected integer in {}..={}",
+                ft891_sim_session::MIN_SCALE,
+                ft891_sim_session::MAX_SCALE
+            ),
+        ));
+    }
+    Ok(value as u8)
+}
+
+fn parse_js_gap(value: f64) -> Result<u16> {
+    let max = f64::from(ft891_sim_session::MAX_STRIP_GAP);
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > max {
+        return Err(Error::new(
+            Status::InvalidArg,
+            format!(
+                "invalid LCD strip gap {value}: expected integer in 0..={}",
+                ft891_sim_session::MAX_STRIP_GAP
+            ),
+        ));
+    }
+    Ok(value as u16)
+}
+
+fn parse_lcd_png_options(options: Option<JsLcdPngOptions>) -> Result<LcdPngOptions> {
+    let mut out = LcdPngOptions::default();
+    if let Some(opts) = options {
+        if let Some(scale) = opts.scale {
+            out.scale = parse_js_scale(scale)?;
+        }
+        if let Some(bezel) = opts.bezel {
+            out.bezel = bezel;
+        }
+        if let Some(theme) = opts.theme {
+            out.theme = LcdTheme::from_str(&theme).map_err(map_lcd_png_err)?;
+        }
+        out.label = opts.label;
+    }
+    Ok(out)
+}
+
+fn parse_lcd_strip_options(options: Option<JsLcdStripOptions>) -> Result<LcdStripOptions> {
+    let mut out = LcdStripOptions::default();
+    if let Some(opts) = options {
+        if let Some(scale) = opts.scale {
+            out.scale = parse_js_scale(scale)?;
+        }
+        if let Some(bezel) = opts.bezel {
+            out.bezel = bezel;
+        }
+        if let Some(theme) = opts.theme {
+            out.theme = LcdTheme::from_str(&theme).map_err(map_lcd_png_err)?;
+        }
+        if let Some(layout) = opts.layout {
+            out.layout = LcdStripLayout::from_str(&layout).map_err(map_lcd_png_err)?;
+        }
+        if let Some(gap) = opts.gap {
+            out.gap = parse_js_gap(gap)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Render a `960`-byte FT-891 LCD framebuffer to a deterministic monochrome PNG `Buffer`.
+#[napi]
+pub fn render_lcd_png(fb: Uint8Array, options: Option<JsLcdPngOptions>) -> Result<Buffer> {
+    let opts = parse_lcd_png_options(options)?;
+    let png = ft891_sim_session::render_lcd_png(&fb, &opts).map_err(map_lcd_png_err)?;
+    Ok(Buffer::from(png))
+}
+
+/// Render 1..=16 FT-891 LCD framebuffers into a single deterministic comparison PNG `Buffer`.
+#[napi]
+pub fn render_lcd_strip_png(
+    frames: Vec<JsLcdStripFrame>,
+    options: Option<JsLcdStripOptions>,
+) -> Result<Buffer> {
+    let opts = parse_lcd_strip_options(options)?;
+    let mut parsed_themes = Vec::with_capacity(frames.len());
+    for frame in &frames {
+        let theme = frame
+            .theme
+            .as_deref()
+            .map(LcdTheme::from_str)
+            .transpose()
+            .map_err(map_lcd_png_err)?;
+        parsed_themes.push(theme);
+    }
+    let strip_frames: Vec<LcdStripFrame<'_>> = frames
+        .iter()
+        .zip(parsed_themes)
+        .map(|(frame, theme)| LcdStripFrame {
+            fb: &frame.fb,
+            label: frame.label.as_deref(),
+            theme,
+        })
+        .collect();
+    let png =
+        ft891_sim_session::render_lcd_strip_png(&strip_frames, &opts).map_err(map_lcd_png_err)?;
+    Ok(Buffer::from(png))
 }
 
 /// Tri-MCU C6746 DSP runtime options passed to [`RadioSim::set_dsp_options`].
@@ -1186,6 +1345,17 @@ impl RadioSim {
     #[napi]
     pub fn get_lcd(&self) -> Result<Uint8Array> {
         Ok(Uint8Array::new(self.session()?.lcd_framebuffer().to_vec()))
+    }
+
+    /// Render PANEL's current 160x48 LCD framebuffer to a deterministic PNG `Buffer`.
+    #[napi]
+    pub fn render_lcd_png(&self, options: Option<JsLcdPngOptions>) -> Result<Buffer> {
+        let opts = parse_lcd_png_options(options)?;
+        let png = self
+            .session()?
+            .render_lcd_png(&opts)
+            .map_err(map_lcd_png_err)?;
+        Ok(Buffer::from(png))
     }
 
     /// Return an owned 32 KiB copy of persistent FRAM storage.
