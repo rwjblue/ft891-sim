@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `@rwjblue/ft891-sim-win32-x64-msvc` to `@rwjblue/ft891-sim`'s `optionalDependencies`, enabled OIDC npm publishing for `win32-x64-msvc` in `.github/workflows/release.yml`, and made `tests/release.test.mjs` cross-platform for native Windows package smoke tests ([#40](https://github.com/rwjblue/ft891-sim/pull/40)).
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

@@ -68,6 +68,7 @@
     "@rwjblue/ft891-sim-darwin-arm64": "0.4.0",
     "@rwjblue/ft891-sim-darwin-x64": "0.4.0",
     "@rwjblue/ft891-sim-linux-x64-gnu": "0.4.0",
-    "@rwjblue/ft891-sim-linux-arm64-gnu": "0.4.0"
+    "@rwjblue/ft891-sim-linux-arm64-gnu": "0.4.0",
+    "@rwjblue/ft891-sim-win32-x64-msvc": "0.4.0"
   }
 }

@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -189,16 +190,25 @@ test("staged @rwjblue/ft891-sim packages load cleanly from disposable node_modul
     const fakeReleaseDir = path.join(work, "fake-release");
     mkdirSync(fakeReleaseDir, { recursive: true });
     const spec = TARGET_MATRIX[hostKey];
-    copyFileSync(napiPath, path.join(fakeReleaseDir, `libft891_sim_napi.${spec.dylibExt}`));
+    const libPrefix = spec.dylibPrefix ?? "lib";
+    const exeExt = spec.exeExt ?? "";
+    const archiveExt = spec.archiveExt ?? "tar.gz";
+    copyFileSync(napiPath, path.join(fakeReleaseDir, `${libPrefix}ft891_sim_napi.${spec.dylibExt}`));
     for (const bin of CLI_BINS) {
-      const realBin = path.join(REPO_ROOT, "target", "release", bin);
-      const dst = path.join(fakeReleaseDir, bin);
-      if (existsSync(realBin)) {
+      const binFile = `${bin}${exeExt}`;
+      const realBin = [
+        path.join(REPO_ROOT, "target", spec.rustTarget, "release", binFile),
+        path.join(REPO_ROOT, "target", "release", binFile),
+      ].find((p) => existsSync(p));
+      const dst = path.join(fakeReleaseDir, binFile);
+      if (realBin) {
         copyFileSync(realBin, dst);
       } else {
         writeFileSync(dst, "#!/bin/sh\necho synthetic-ok\n", "utf8");
       }
-      chmodSync(dst, 0o755);
+      if (process.platform !== "win32") {
+        chmodSync(dst, 0o755);
+      }
     }
 
     const outDir = path.join(work, "release");
@@ -213,14 +223,17 @@ test("staged @rwjblue/ft891-sim packages load cleanly from disposable node_modul
     const sumsText = readFileSync(sumsPath, "utf8");
     assert.match(sumsText, /ft891sim\.wasm/);
     assert.match(sumsText, /c674x_wasm_jit\.js/);
-    assert.match(sumsText, new RegExp(`ft891-sim-v${rootRes.version}-${hostKey}\\.tar\\.gz`));
+    assert.match(
+      sumsText,
+      new RegExp(`ft891-sim-v${rootRes.version}-${hostKey}\\.${archiveExt.replace(/\./g, "\\.")}`),
+    );
 
     // Simulate a clean `npm ci --ignore-scripts` layout in a disposable consumer directory
     const consumer = path.join(work, "consumer");
     const scopeDir = path.join(consumer, "node_modules", "@rwjblue");
     mkdirSync(scopeDir, { recursive: true });
-    execFileSync("cp", ["-R", rootRes.npmDir, path.join(scopeDir, "ft891-sim")]);
-    execFileSync("cp", ["-R", platRes.npmDir, path.join(scopeDir, spec.dirName)]);
+    cpSync(rootRes.npmDir, path.join(scopeDir, "ft891-sim"), { recursive: true });
+    cpSync(platRes.npmDir, path.join(scopeDir, spec.dirName), { recursive: true });
 
     const probe = `
       import assert from "node:assert/strict";
