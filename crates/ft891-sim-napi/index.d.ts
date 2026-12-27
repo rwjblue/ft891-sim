@@ -58,6 +58,36 @@ export declare const MAIN_IO_OFFSET: number;
 export declare function abiVersion(): number;
 export declare function stateSize(): number;
 
+export type LcdTheme = "monochrome" | "monochrome-dim" | "monochrome-off" | "amber";
+export type LcdStripLayout = "vertical" | "horizontal";
+
+export interface JsLcdPngOptions {
+  scale?: number;
+  bezel?: boolean;
+  theme?: LcdTheme;
+  label?: string;
+}
+
+export interface JsLcdStripFrame {
+  fb: Uint8Array;
+  label?: string;
+  theme?: LcdTheme;
+}
+
+export interface JsLcdStripOptions {
+  scale?: number;
+  bezel?: boolean;
+  theme?: LcdTheme;
+  layout?: LcdStripLayout;
+  gap?: number;
+}
+
+export declare function renderLcdPng(fb: Uint8Array, options?: JsLcdPngOptions | null): Buffer;
+export declare function renderLcdStripPng(
+  frames: Array<JsLcdStripFrame>,
+  options?: JsLcdStripOptions | null,
+): Buffer;
+
 export interface JsDspOptions {
   enableAot?: boolean;
   allowDvsFlash?: boolean;
@@ -302,6 +332,7 @@ export declare class RadioSim implements Disposable {
   catWrite(bytes: Uint8Array | string): number;
   catRead(maxLen?: number | null): Uint8Array;
   getLcd(): Uint8Array;
+  renderLcdPng(options?: JsLcdPngOptions | null): Buffer;
   getFram(): Uint8Array;
   setFram(bytes: Uint8Array): void;
   seedFramPowerOn(): void;

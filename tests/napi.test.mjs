@@ -2,7 +2,9 @@
 // Node 24 N-API integration and ABI parity test suite for ft891-sim-napi.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
@@ -14,12 +16,16 @@ const cliArg =
 const addonPath = path.resolve(
   cliArg ?? process.env.FT891_SIM_NAPI_PATH ?? "dist/ft891sim.node",
 );
+process.env.FT891_SIM_NAPI_PATH = addonPath;
 const addon = require(addonPath);
+const testing = await import("../packages/ft891-sim/testing.mjs");
 
 const {
   RadioSim,
   abiVersion,
   stateSize,
+  renderLcdPng,
+  renderLcdStripPng,
   OBS_ABI_VERSION,
   OBS_MAX_RULES,
   OBS_HARD_MAX_EVENTS,
@@ -35,6 +41,8 @@ const {
   OBS_FRAM_WRITE,
   OBS_FRAM_FLAG_COMMITTED,
   OBS_FRAM_FLAG_BP_BLOCKED,
+  LCD_WIDTH,
+  LCD_HEIGHT,
   LCD_FB_SIZE,
   FRAM_SIZE,
   FLASH_SIZE,
@@ -186,6 +194,7 @@ test("lifecycle close(), Symbol.dispose, and closed-handle error guards", () => 
   assert.throws(() => sim.stepMs(1), /RadioSim is closed/);
   assert.throws(() => sim.getStatus(), /RadioSim is closed/);
   assert.throws(() => sim.getLcd(), /RadioSim is closed/);
+  assert.throws(() => sim.renderLcdPng(), /RadioSim is closed/);
   assert.throws(() => sim.getFram(), /RadioSim is closed/);
   assert.throws(() => sim.readMainRam(RAM_BASE), /RadioSim is closed/);
   assert.throws(() => sim.readMainRamBytes(RAM_BASE, 4), /RadioSim is closed/);
@@ -693,4 +702,188 @@ test("RadioSim setCatBaudAccurate toggles baud-accurate CAT UART pacing and surv
   sim.restore(snap);
   assert.equal(sim.catBaudAccurate(), true);
   sim.close();
+});
+
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function readPngIhdr(buf) {
+  assert.ok(Buffer.isBuffer(buf), "expected PNG Buffer");
+  assert.ok(buf.length > 33, "PNG too short");
+  assert.deepEqual(buf.subarray(0, 8), PNG_SIG);
+  assert.equal(buf.subarray(12, 16).toString("ascii"), "IHDR");
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+    bitDepth: buf[24],
+    colorType: buf[25],
+  };
+}
+
+test("renderLcdPng, renderLcdStripPng, and sim.renderLcdPng produce deterministic PNGs", () => {
+  const fb = new Uint8Array(LCD_FB_SIZE);
+  fb[0] = 0b0000_1101; // (0,0), (0,2), (0,3)
+  fb[1] = 0b0000_0010; // (1,1)
+
+  const defaultPng = renderLcdPng(fb);
+  const ihdrDefault = readPngIhdr(defaultPng);
+  assert.equal(ihdrDefault.bitDepth, 8);
+  assert.equal(ihdrDefault.colorType, 3);
+  assert.ok(ihdrDefault.width > LCD_WIDTH * 4);
+  assert.ok(ihdrDefault.height > LCD_HEIGHT * 4);
+  assert.deepEqual(defaultPng, renderLcdPng(fb));
+
+  const rawPng = renderLcdPng(fb, { scale: 2, bezel: false, theme: "amber" });
+  const ihdrRaw = readPngIhdr(rawPng);
+  assert.equal(ihdrRaw.width, LCD_WIDTH * 2);
+  assert.equal(ihdrRaw.height, LCD_HEIGHT * 2);
+
+  const labeledPng = renderLcdPng(fb, {
+    scale: 3,
+    bezel: true,
+    theme: "monochrome-dim",
+    label: "7.074 MHz CW",
+  });
+  const ihdrLabeled = readPngIhdr(labeledPng);
+  assert.ok(ihdrLabeled.height > LCD_HEIGHT * 3);
+
+  // RadioSim.renderLcdPng matches standalone renderLcdPng(sim.getLcd())
+  const panelProg = [
+    ...movLImm(7, 0x00ff_c000),
+    ...movBImm(8, 0x0d),
+    ...movBStore32(8, 0x00ff_24f6),
+    ...movBImm(8, 0x02),
+    ...movBStore32(8, 0x00ff_24f7),
+    ...sleepInsn(),
+  ];
+  using sim = new RadioSim();
+  sim.loadMain(idleFlash());
+  sim.loadPanel(makeFlash(0x0000_0200, [[0x0000_0200, panelProg]]));
+  sim.reset();
+  assert.equal(sim.stepMs(2), STEP_OK);
+  assert.deepEqual(sim.renderLcdPng(), renderLcdPng(sim.getLcd()));
+  assert.deepEqual(
+    sim.renderLcdPng({ scale: 2, bezel: false, theme: "monochrome-off" }),
+    renderLcdPng(sim.getLcd(), { scale: 2, bezel: false, theme: "monochrome-off" }),
+  );
+
+  // Strip PNG (vertical + horizontal + per-frame theme override)
+  const frames = [
+    { fb, label: "BRIGHT", theme: "monochrome" },
+    { fb, label: "DIM", theme: "monochrome-dim" },
+    { fb, label: "OFF", theme: "monochrome-off" },
+  ];
+  const vStrip = renderLcdStripPng(frames, { scale: 2, layout: "vertical", gap: 4 });
+  const hStrip = renderLcdStripPng(frames, { scale: 2, layout: "horizontal", gap: 4 });
+  const ihdrV = readPngIhdr(vStrip);
+  const ihdrH = readPngIhdr(hStrip);
+  assert.ok(ihdrV.height > ihdrV.width);
+  assert.ok(ihdrH.width > ihdrH.height);
+  assert.deepEqual(vStrip, renderLcdStripPng(frames, { scale: 2, layout: "vertical", gap: 4 }));
+
+  // Validation errors (including fractional, negative, NaN, and overflowing numeric options)
+  assert.throws(() => renderLcdPng(new Uint8Array(10)), /invalid LCD framebuffer size/i);
+  assert.throws(() => renderLcdPng(fb, { scale: 0 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdPng(fb, { scale: 9 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdPng(fb, { scale: 1.5 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdPng(fb, { scale: 257 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdPng(fb, { scale: -1 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdPng(fb, { scale: Number.NaN }), /invalid LCD PNG scale/i);
+  assert.throws(
+    () => renderLcdPng(fb, { scale: Number.POSITIVE_INFINITY }),
+    /invalid LCD PNG scale/i,
+  );
+  assert.throws(() => renderLcdPng(fb, { theme: "neon" }), /unknown LCD theme/i);
+  assert.throws(() => renderLcdStripPng([]), /at least one frame/i);
+  assert.throws(() => renderLcdStripPng(frames, { layout: "grid" }), /unknown LCD strip layout/i);
+  assert.throws(() => renderLcdStripPng(frames, { scale: 1.5 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdStripPng(frames, { scale: 257 }), /invalid LCD PNG scale/i);
+  assert.throws(() => renderLcdStripPng(frames, { gap: 100 }), /invalid LCD strip gap/i);
+  assert.throws(() => renderLcdStripPng(frames, { gap: 1.5 }), /invalid LCD strip gap/i);
+  assert.throws(() => renderLcdStripPng(frames, { gap: 65537 }), /invalid LCD strip gap/i);
+  assert.throws(() => renderLcdStripPng(frames, { gap: -1 }), /invalid LCD strip gap/i);
+  assert.throws(() => renderLcdStripPng(frames, { gap: Number.NaN }), /invalid LCD strip gap/i);
+});
+
+test("@rwjblue/ft891-sim/testing helpers cover pixels, counts, diffs, ASCII/Braille, and PNG writing", () => {
+  assert.equal(testing.LCD_WIDTH, LCD_WIDTH);
+  assert.equal(testing.LCD_HEIGHT, LCD_HEIGHT);
+  assert.equal(testing.LCD_FB_SIZE, LCD_FB_SIZE);
+
+  const a = new Uint8Array(LCD_FB_SIZE);
+  a[0] = 0b0000_1101; // (0,0), (0,2), (0,3)
+  a[1] = 0b0000_0010; // (1,1)
+
+  const b = new Uint8Array(a);
+  b[0] ^= 0b0000_0001; // clear (0,0)
+  b[5 * LCD_WIDTH + 159] = 0x80; // set (159,47)
+
+  // lcdPixel
+  assert.equal(testing.lcdPixel(a, 0, 0), true);
+  assert.equal(testing.lcdPixel(a, 0, 1), false);
+  assert.equal(testing.lcdPixel(a, 1, 1), true);
+  assert.equal(testing.lcdPixel(a, -1, 0), false);
+  assert.equal(testing.lcdPixel(a, LCD_WIDTH, 0), false);
+  assert.equal(testing.lcdPixel(a, 0, LCD_HEIGHT), false);
+
+  // countLitPixels & lcdRegionNonEmpty
+  assert.equal(testing.countLitPixels(a), 4);
+  assert.equal(testing.countLitPixels(a, [0, 0, 2, 4]), 4);
+  assert.equal(testing.countLitPixels(a, [0, 0, 1, 2]), 1);
+  assert.equal(testing.countLitPixels(a, [10, 10, 20, 10]), 0);
+  assert.equal(testing.lcdRegionNonEmpty(a, [0, 0, 2, 4]), true);
+  assert.equal(testing.lcdRegionNonEmpty(a, [10, 10, 20, 10]), false);
+
+  // diffLcd
+  assert.equal(testing.diffLcd(a, a), 0);
+  assert.equal(testing.diffLcd(a, b), 2);
+  assert.equal(testing.diffLcd(a, b, [0, 0, 4, 4]), 1);
+  assert.equal(testing.diffLcd(a, b, [150, 40, 10, 8]), 1);
+  assert.equal(testing.diffLcd(a, b, [10, 10, 20, 10]), 0);
+
+  // renderLcdAscii (24x160 half-blocks)
+  const asciiRows = testing.renderLcdAscii(a).split("\n");
+  assert.equal(asciiRows.length, 24);
+  assert.equal(asciiRows[0].length, 160);
+  assert.equal(asciiRows[0][0], "▀");
+  assert.equal(asciiRows[0][1], "▄");
+  assert.equal(asciiRows[0][2], " ");
+  assert.equal(asciiRows[1][0], "█");
+
+  // renderLcdBraille (12x80 Braille)
+  const brailleRows = testing.renderLcdBraille(a).split("\n");
+  assert.equal(brailleRows.length, 12);
+  assert.equal(brailleRows[0].length, 80);
+  // (0,0)=0x01 | (0,2)=0x04 | (0,3)=0x40 | (1,1)=0x10 => 0x55
+  assert.equal(brailleRows[0].codePointAt(0), 0x2855);
+  assert.equal(brailleRows[0].codePointAt(1), 0x2800);
+
+  // writeLcdPng & writeLcdStripPng
+  const work = mkdtempSync(path.join(tmpdir(), "ft891-sim-lcd-png-"));
+  try {
+    const singlePath = path.join(work, "nested", "single.png");
+    const singleBytes = testing.writeLcdPng(singlePath, a, { label: "SINGLE" });
+    readPngIhdr(singleBytes);
+    assert.deepEqual(readFileSync(singlePath), singleBytes);
+    assert.deepEqual(singleBytes, testing.renderLcdPng(a, { label: "SINGLE" }));
+
+    const stripPath = path.join(work, "nested", "strip.png");
+    const stripBytes = testing.writeLcdStripPng(
+      stripPath,
+      [
+        { fb: a, label: "BEFORE", theme: "monochrome" },
+        { fb: b, label: "AFTER", theme: "monochrome-dim" },
+      ],
+      { layout: "vertical", scale: 2 },
+    );
+    readPngIhdr(stripBytes);
+    assert.deepEqual(readFileSync(stripPath), stripBytes);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+
+  // Validation errors in pure-JS helpers
+  assert.throws(() => testing.countLitPixels(new Uint8Array(10)), RangeError);
+  assert.throws(() => testing.diffLcd(a, new Uint8Array(10)), RangeError);
+  assert.throws(() => testing.lcdRegionNonEmpty(a), TypeError);
+  assert.throws(() => testing.countLitPixels(a, [0, 0, -1, 4]), RangeError);
 });

@@ -140,5 +140,7 @@ export const {
   MAIN_IO_OFFSET,
   abiVersion,
   stateSize,
+  renderLcdPng,
+  renderLcdStripPng,
   RadioSim,
 } = native;

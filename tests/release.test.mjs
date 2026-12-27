@@ -233,7 +233,21 @@ test("staged @rwjblue/ft891-sim packages load cleanly from disposable node_modul
         formatSimFaultMessage,
         supportsWasmTailCall,
       } from "@rwjblue/ft891-sim/jit";
-      import { RadioSim, FLASH_SIZE, getBinaryPath, resolvePlatformPackage } from "@rwjblue/ft891-sim";
+      import { RadioSim, FLASH_SIZE, getBinaryPath, resolvePlatformPackage, renderLcdPng } from "@rwjblue/ft891-sim";
+      import {
+        LCD_WIDTH,
+        LCD_HEIGHT,
+        LCD_FB_SIZE,
+        lcdPixel,
+        countLitPixels,
+        diffLcd,
+        lcdRegionNonEmpty,
+        renderLcdAscii,
+        renderLcdBraille,
+        renderLcdStripPng,
+        writeLcdPng,
+        writeLcdStripPng,
+      } from "@rwjblue/ft891-sim/testing";
       assert.ok(existsSync(WASM_PATH));
       assert.ok(existsSync(JIT_PATH));
       assert.match(readJitSource(), /compileAndAttachWasmJit/);
@@ -245,11 +259,27 @@ test("staged @rwjblue/ft891-sim packages load cleanly from disposable node_modul
       const { instance } = await WebAssembly.instantiate(readWasmBytes(), {});
       assert.ok(instance.exports.__indirect_function_table instanceof WebAssembly.Table);
       assert.equal(FLASH_SIZE, 393216);
+      assert.equal(LCD_WIDTH, 160);
+      assert.equal(LCD_HEIGHT, 48);
+      assert.equal(LCD_FB_SIZE, 960);
       assert.equal(resolvePlatformPackage(), ${JSON.stringify(spec.pkgName)});
       assert.ok(existsSync(getBinaryPath("h8sx-elf-run")));
       const sim = new RadioSim();
       try {
         assert.equal(sim.getStatus().simMs, 0);
+        const fb = sim.getLcd();
+        assert.equal(lcdPixel(fb, 0, 0), false);
+        assert.equal(countLitPixels(fb), 0);
+        assert.equal(diffLcd(fb, fb), 0);
+        assert.equal(lcdRegionNonEmpty(fb, [0, 0, 16, 16]), false);
+        assert.equal(renderLcdAscii(fb).split("\\n").length, 24);
+        assert.equal(renderLcdBraille(fb).split("\\n").length, 12);
+        const png = sim.renderLcdPng();
+        assert.deepEqual(png, renderLcdPng(fb));
+        const strip = renderLcdStripPng([{ fb, label: "BOOT", theme: "monochrome" }]);
+        assert.equal(strip[0], 137);
+        assert.equal(typeof writeLcdPng, "function");
+        assert.equal(typeof writeLcdStripPng, "function");
       } finally {
         sim.close();
       }

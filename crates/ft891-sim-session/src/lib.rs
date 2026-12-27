@@ -4,6 +4,7 @@
 //! acceleration, DSP 96 kHz PCM audio buffers, deterministic dual-MCU binary snapshots, and
 //! the native dual-MCU/FRAM execution observer with checkpoint provenance tracking.
 
+pub mod lcd_png;
 pub mod snapshot;
 pub mod types;
 
@@ -22,6 +23,11 @@ use ft891_sim_core::h8sx::{
 };
 use ft891_sim_jit::{C674xJit, JitOptions};
 
+pub use lcd_png::{
+    DEFAULT_SCALE, DEFAULT_STRIP_GAP, LcdPngError, LcdPngOptions, LcdStripFrame, LcdStripLayout,
+    LcdStripOptions, LcdTheme, MAX_SCALE, MAX_STRIP_FRAMES, MAX_STRIP_GAP, MIN_SCALE,
+    render_lcd_png, render_lcd_strip_png,
+};
 pub use types::{
     DSP_L2_BASE, DspCmd, DspOptions, DspRtStatus, DspSummary, DvsState, FRAM_FLAG_AMBIGUOUS,
     FRAM_FLAG_BP_BLOCKED, FRAM_FLAG_COMMITTED, FRAM_FLAG_IN_IRQ, FRAM_FLAG_PARTIAL,
@@ -762,6 +768,11 @@ impl SimSession {
         let n = dst.len().min(LCD_FB_SIZE);
         dst[..n].copy_from_slice(&self.board.lcd_framebuffer()[..n]);
         n
+    }
+
+    /// Render PANEL's current 160x48 LCD framebuffer to a deterministic PNG.
+    pub fn render_lcd_png(&self, options: &LcdPngOptions) -> Result<Vec<u8>, LcdPngError> {
+        lcd_png::render_lcd_png(self.board.lcd_framebuffer(), options)
     }
 
     /// Copy up to 32 KiB of persistent FRAM storage into `dst`.
