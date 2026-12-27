@@ -89,6 +89,7 @@ jobs:
           cp target/release/ft891_sim_napi.dll dist/ft891sim.node
           ls -lh dist/ft891sim.node
           FT891_SIM_NAPI_PATH=dist/ft891sim.node node --test tests/napi.test.mjs
+          node --test tests/release.test.mjs
           target/release/ft891-rig.exe --help >/dev/null
           target/release/ft891-tui.exe --help >/dev/null
 
