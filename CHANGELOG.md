@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-27
+
 ### Added
 
 - Added `@rwjblue/ft891-sim-win32-x64-msvc` to `@rwjblue/ft891-sim`'s `optionalDependencies`, enabled OIDC npm publishing for `win32-x64-msvc` in `.github/workflows/release.yml`, and made `tests/release.test.mjs` cross-platform for native Windows package smoke tests ([#40](https://github.com/rwjblue/ft891-sim/pull/40)).
@@ -62,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pure-Rust Cranelift JIT accelerator (`ft891-sim-jit`), flat `libft891sim` C ABI library with fixed-size snapshots (`ft891-sim-ffi`), freestanding `wasm32-unknown-unknown` browser runtime + double-buffered C674x WASM JIT bridge (`ft891-sim-wasm`), and native CLI runners `h8sx-elf-run`, `c674x-run`, and `c674x-call` (`ft891-sim-cli`) ([#2](https://github.com/rwjblue/ft891-sim/pull/2), [#4](https://github.com/rwjblue/ft891-sim/pull/4), [#5](https://github.com/rwjblue/ft891-sim/pull/5), [#7](https://github.com/rwjblue/ft891-sim/pull/7), [#8](https://github.com/rwjblue/ft891-sim/pull/8)).
 - Optimized H8SX `FastSliceBus` + single `run_loop` and C674x cached-packet hot loops under `opt-level = "s"` with deduplicated cross-crate cold-op codegen for `ft891sim.wasm` ([#11](https://github.com/rwjblue/ft891-sim/pull/11)).
 
-[Unreleased]: https://github.com/rwjblue/ft891-sim/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/rwjblue/ft891-sim/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/rwjblue/ft891-sim/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/rwjblue/ft891-sim/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rwjblue/ft891-sim/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/rwjblue/ft891-sim/compare/v0.2.0...v0.2.1
