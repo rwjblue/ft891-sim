@@ -130,7 +130,7 @@ test("prepare-release promotes Unreleased and bumps Cargo.toml + npm pins in a d
     const currentCl = readFileSync(path.join(work, "CHANGELOG.md"), "utf8");
     const prevLatest = parseAndValidateChangelog(currentCl).releases[0].version;
     const seededCl = currentCl.replace(
-      "## [Unreleased]\n",
+      /## \[Unreleased\]\r?\n/,
       "## [Unreleased]\n\n### Added\n\n- Synthetic release test entry ([#999](https://github.com/rwjblue/ft891-sim/pull/999)).\n",
     );
     writeFileSync(path.join(work, "CHANGELOG.md"), seededCl, "utf8");
