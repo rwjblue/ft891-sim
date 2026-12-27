@@ -5,7 +5,7 @@
  *
  * Usage:
  *   node scripts/stage-release.mjs --root-pkg [--out dist/release]
- *   node scripts/stage-release.mjs --platform <darwin-arm64|darwin-x64|linux-x64-gnu|linux-arm64-gnu> [--out dist/release] [--target-dir target]
+ *   node scripts/stage-release.mjs --platform <darwin-arm64|darwin-x64|linux-x64-gnu|linux-arm64-gnu|win32-x64-msvc> [--out dist/release] [--target-dir target]
  *   node scripts/stage-release.mjs --checksums [--out dist/release]
  */
 

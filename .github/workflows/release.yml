@@ -142,7 +142,7 @@ jobs:
             os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             native_smoke: true
-            publish_npm: false
+            publish_npm: true
             cli_features: "--features audio"
     runs-on: ${{ matrix.os }}
     steps:
@@ -269,7 +269,7 @@ jobs:
               npm publish "$tgz" --provenance --access public
             fi
           }
-          for d in dist/npm-artifacts/npm-darwin-arm64 dist/npm-artifacts/npm-darwin-x64 dist/npm-artifacts/npm-linux-x64-gnu dist/npm-artifacts/npm-linux-arm64-gnu; do
+          for d in dist/npm-artifacts/npm-darwin-arm64 dist/npm-artifacts/npm-darwin-x64 dist/npm-artifacts/npm-linux-x64-gnu dist/npm-artifacts/npm-linux-arm64-gnu dist/npm-artifacts/npm-win32-x64-msvc; do
             publish_if_missing "$d"
           done
           publish_if_missing dist/npm-artifacts/npm-root
