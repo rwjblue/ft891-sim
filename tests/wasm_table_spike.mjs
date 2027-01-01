@@ -20,6 +20,15 @@ assert.ok(
 assert.equal(typeof ex.wasm_get_aot_slot, "function");
 assert.equal(typeof ex.wasm_enable_aot, "function");
 assert.equal(typeof ex.wasm_call_aot_spike, "function");
+assert.equal(typeof ex.wasm_set_rem_adc, "function");
+assert.equal(typeof ex.wasm_rem_adc, "function");
+
+ex.wasm_init(0);
+assert.equal(ex.wasm_rem_adc(0), 0);
+ex.wasm_set_rem_adc(0, 0x6b);
+assert.equal(ex.wasm_rem_adc(0), 0x6b);
+ex.wasm_set_rem_adc(0, 0);
+assert.equal(ex.wasm_rem_adc(0), 0);
 
 const slot = ex.wasm_get_aot_slot() >>> 0;
 assert.ok(slot > 0, `expected non-zero indirect table slot, got ${slot}`);

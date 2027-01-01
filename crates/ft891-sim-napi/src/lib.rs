@@ -1184,6 +1184,19 @@ impl RadioSim {
         Ok(())
     }
 
+    /// Set `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0..=255`, `0` = idle).
+    #[napi]
+    pub fn set_rem_adc(&mut self, value: u8) -> Result<()> {
+        self.session_mut()?.set_rem_adc(value);
+        Ok(())
+    }
+
+    /// Return the current `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0..=255`).
+    #[napi]
+    pub fn rem_adc(&self) -> Result<u8> {
+        Ok(self.session()?.rem_adc())
+    }
+
     /// Set microphone PTT and optional rear-data PTT inputs (`dataPtt` defaults to `false`).
     #[napi]
     pub fn set_ptt(&mut self, mic_ptt: bool, data_ptt: Option<bool>) -> Result<()> {

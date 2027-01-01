@@ -290,6 +290,13 @@ fn lifecycle_status_cat_lcd_fram_dsp_and_null_guards() {
     ft891_sim_turn_multi(h, -2);
     ft891_sim_turn_enc3(h, 3);
     ft891_sim_set_af_pot(h, 0x99);
+    assert_eq!(ft891_sim_rem_adc(ptr::null()), 0);
+    assert_eq!(ft891_sim_rem_adc(h), 0);
+    ft891_sim_set_rem_adc(ptr::null_mut(), 0x55);
+    ft891_sim_set_rem_adc(h, 0x55);
+    assert_eq!(ft891_sim_rem_adc(h), 0x55);
+    ft891_sim_set_rem_adc(h, 0);
+    assert_eq!(ft891_sim_rem_adc(h), 0);
     ft891_sim_set_ptt(h, 1, 0);
     ft891_sim_set_cw_key(h, 1, 0, 0);
     ft891_sim_set_fc50(h, 1, 120);
@@ -392,6 +399,7 @@ fn lifecycle_status_cat_lcd_fram_dsp_and_null_guards() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn snapshot_restore_lossless_roundtrip_and_error_guards() {
     // MAIN program: unlock FRAM, write 0x5a @ 0x0200, start DVS playback on CH1 (0x47, 0x2064),
     // then sleep. That exercises FRAM counters + DSP log + RX filter + active DVS timer mid-flight.
@@ -428,6 +436,7 @@ fn snapshot_restore_lossless_roundtrip_and_error_guards() {
     ft891_sim_load_main(h, main_img.as_ptr(), main_img.len());
     ft891_sim_load_panel(h, panel_img.as_ptr(), panel_img.len());
     ft891_sim_set_dvs_channel(h, 0, 50, 0);
+    ft891_sim_set_rem_adc(h, 0x63);
     ft891_sim_reset(h);
     assert_eq!(ft891_sim_step_ms(h, 10), FT891_SIM_STEP_OK);
 
@@ -476,6 +485,8 @@ fn snapshot_restore_lossless_roundtrip_and_error_guards() {
 
     let blank_fram = vec![0xffu8; FRAM_SIZE];
     ft891_sim_set_fram(h, blank_fram.as_ptr(), blank_fram.len());
+    ft891_sim_set_rem_adc(h, 0);
+    assert_eq!(ft891_sim_rem_adc(h), 0);
     ft891_sim_reset(h);
 
     // Reject bad length, null pointer, bad magic header.
@@ -487,6 +498,7 @@ fn snapshot_restore_lossless_roundtrip_and_error_guards() {
 
     // Restore valid snapshot into the mutated instance.
     assert_eq!(ft891_sim_restore(h, snap.as_ptr(), sz), 0);
+    assert_eq!(ft891_sim_rem_adc(h), 0x63);
 
     let mut st_restored = Ft891SimStatus::default();
     ft891_sim_get_status(h, &raw mut st_restored);

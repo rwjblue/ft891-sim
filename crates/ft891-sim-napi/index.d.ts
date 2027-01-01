@@ -302,6 +302,8 @@ export declare class RadioSim implements Disposable {
   turnMulti(steps: number): void;
   turnEnc3(steps: number): void;
   setAfPot(value: number): void;
+  setRemAdc(value: number): void;
+  remAdc(): number;
   setPtt(micPtt: boolean, dataPtt?: boolean | null): void;
   setCwKey(dot: boolean, dash: boolean, txReq?: boolean | null): void;
   setFc50(attached: boolean, waitMs?: number | null): void;

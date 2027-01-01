@@ -1366,6 +1366,8 @@ pub struct Board {
     pub adc_id_current: u8,
     /// `MAIN AN4` supply voltage ADC sample (`0x8a` ≈ 13.8 V).
     pub adc_vdd: u8,
+    /// `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0` = idle / no button pressed).
+    pub adc_rem: u8,
     /// `PANEL AN0` AF/RF/SQL potentiometer ADC sample.
     pub panel_adc_an0: u8,
     /// Synthesize HF beacons on `MAIN AN3` during scope sweeps.
@@ -1444,6 +1446,7 @@ impl Clone for Board {
             adc_fm_smeter: self.adc_fm_smeter,
             adc_id_current: self.adc_id_current,
             adc_vdd: self.adc_vdd,
+            adc_rem: self.adc_rem,
             panel_adc_an0: self.panel_adc_an0,
             rf_scope_enabled: self.rf_scope_enabled,
             rf_scope_override: self.rf_scope_override,
@@ -1521,6 +1524,7 @@ impl Board {
             adc_fm_smeter: 0,
             adc_id_current: 0,
             adc_vdd: 0,
+            adc_rem: 0,
             panel_adc_an0: 0,
             rf_scope_enabled: false,
             rf_scope_override: None,
@@ -1629,6 +1633,7 @@ impl Board {
         self.rf_scope_enabled = true;
         self.rf_scope_override = None;
         self.adc_vdd = 0x8a;
+        self.adc_rem = 0;
         self.adc_fwd_power = 0x80;
         self.adc_rev_power = 0x08;
         self.adc_alc = 0x40;
@@ -2171,6 +2176,7 @@ impl Board {
             adc_fm_smeter: self.adc_fm_smeter,
             adc_id_current: self.adc_id_current,
             adc_vdd: self.adc_vdd,
+            adc_rem: self.adc_rem,
             rf_scope_enabled: self.rf_scope_enabled,
             rf_scope_override: self.rf_scope_override,
             sim_ms: self.sim_ms,
@@ -3223,6 +3229,17 @@ impl Board {
         self.panel_adc_an0 = val;
     }
 
+    /// Set `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0` = idle).
+    pub fn set_rem_adc(&mut self, val: u8) {
+        self.adc_rem = val;
+    }
+
+    /// Return the current `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample.
+    #[must_use]
+    pub const fn rem_adc(&self) -> u8 {
+        self.adc_rem
+    }
+
     /// Set microphone and rear-data PTT inputs.
     pub fn set_ptt(&mut self, mic_ptt: bool, data_ptt: bool) {
         self.mic_ptt = mic_ptt;
@@ -3644,6 +3661,7 @@ impl Board {
                 adc_fm_smeter: self.adc_fm_smeter,
                 adc_id_current: self.adc_id_current,
                 adc_vdd: self.adc_vdd,
+                adc_rem: self.adc_rem,
                 rf_scope_enabled: self.rf_scope_enabled,
                 rf_scope_override: self.rf_scope_override,
                 sim_ms: self.sim_ms,
@@ -3695,6 +3713,7 @@ impl Board {
                 adc_fm_smeter: self.adc_fm_smeter,
                 adc_id_current: self.adc_id_current,
                 adc_vdd: self.adc_vdd,
+                adc_rem: self.adc_rem,
                 rf_scope_enabled: self.rf_scope_enabled,
                 rf_scope_override: self.rf_scope_override,
                 sim_ms: self.sim_ms,
@@ -3802,6 +3821,7 @@ struct MainBus<'a, 'f, 'o, 'h, 'ah> {
     adc_fm_smeter: u8,
     adc_id_current: u8,
     adc_vdd: u8,
+    adc_rem: u8,
     rf_scope_enabled: bool,
     rf_scope_override: Option<RfScopeSpectrum>,
     sim_ms: u64,
@@ -3901,6 +3921,7 @@ impl MainBus<'_, '_, '_, '_, '_> {
             ch[3] = self.adc_id_current;
         }
         ch[4] = self.adc_vdd;
+        ch[5] = self.adc_rem;
 
         for (i, &sample) in ch.iter().enumerate() {
             let reg_off = (IO_ADDRA - IO_BASE) as usize + i * 2;
@@ -4463,6 +4484,7 @@ struct MainSlowBus<'a, 'h, 'ah> {
     adc_fm_smeter: u8,
     adc_id_current: u8,
     adc_vdd: u8,
+    adc_rem: u8,
     rf_scope_enabled: bool,
     rf_scope_override: Option<RfScopeSpectrum>,
     sim_ms: u64,
@@ -4538,6 +4560,7 @@ impl MainSlowBus<'_, '_, '_> {
             ch[3] = self.adc_id_current;
         }
         ch[4] = self.adc_vdd;
+        ch[5] = self.adc_rem;
         for (i, &sample) in ch.iter().enumerate() {
             let reg_off = (IO_ADDRA - IO_BASE) as usize + i * 2;
             self.mcu.io[reg_off] = sample;

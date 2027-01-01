@@ -85,6 +85,19 @@ function movBStore32(reg, addr) {
   ];
 }
 
+function movBLoad32(reg, addr) {
+  const op = 0x6a20 | (reg & 0x0f);
+  const a = addr & 0x00ff_ffff;
+  return [
+    (op >> 8) & 0xff,
+    op & 0xff,
+    (a >>> 24) & 0xff,
+    (a >>> 16) & 0xff,
+    (a >>> 8) & 0xff,
+    a & 0xff,
+  ];
+}
+
 function jsr24(addr) {
   const word = (0x5e00_0000 | (addr & 0x00ff_ffff)) >>> 0;
   return [
@@ -175,10 +188,10 @@ test("ABI constants, version, and stateSize match FFI contract", () => {
   assert.equal(FRAM_SIZE, 32_768);
   assert.equal(FLASH_SIZE, 393_216);
   assert.equal(RAM_SIZE, 40_960);
-  assert.equal(stateSize(), 924_829);
+  assert.equal(stateSize(), 924_830);
 
   const sim = new RadioSim();
-  assert.equal(sim.stateSize(), 924_829);
+  assert.equal(sim.stateSize(), 924_830);
   sim.close();
 });
 
@@ -207,7 +220,7 @@ test("lifecycle close(), Symbol.dispose, and closed-handle error guards", () => 
     using scoped = new RadioSim();
     disposedRef = scoped;
     assert.equal(scoped.isClosed, false);
-    assert.equal(scoped.stateSize(), 924_829);
+    assert.equal(scoped.stateSize(), 924_830);
   }
   // Idempotent second dispose and error on post-dispose calls
   disposedRef[Symbol.dispose]();
@@ -702,6 +715,53 @@ test("RadioSim setCatBaudAccurate toggles baud-accurate CAT UART pacing and surv
   sim.restore(snap);
   assert.equal(sim.catBaudAccurate(), true);
   sim.close();
+});
+
+test("RadioSim setRemAdc drives MAIN AN5 (io_addrf) and survives snapshot/restore", () => {
+  const entry = 0x0000_0400;
+  // Loop: trigger ADCSR=0x25, copy io_addrf hi (0xffff9a) -> 0xff2200 and lo (0xffff9b) -> 0xff2201.
+  const mainCode = [
+    ...movBImm(8, 0x25),
+    ...movBStore32(8, 0x00ff_ffa0),
+    ...movBLoad32(8, 0x00ff_ff9a),
+    ...movBStore32(8, 0x00ff_2200),
+    ...movBLoad32(8, 0x00ff_ff9b),
+    ...movBStore32(8, 0x00ff_2201),
+    0x5a,
+    0x00,
+    0x04,
+    0x00, // jmp @0x000400
+  ];
+  using sim = new RadioSim();
+  sim.loadMain(makeFlash(entry, [[entry, mainCode]]));
+  sim.loadPanel(idleFlash());
+  sim.reset();
+
+  // Default idle state reads 0 on ch[5].
+  assert.equal(sim.remAdc(), 0);
+  assert.equal(sim.stepMs(1), STEP_OK);
+  assert.equal(sim.readMainRam(0x00ff_2200), 0x00);
+  assert.equal(sim.readMainRam(0x00ff_2201), 0x00);
+
+  // Set REM ADC and verify ch[5] (io_addrf hi/lo) updates.
+  sim.setRemAdc(0x6b);
+  assert.equal(sim.remAdc(), 0x6b);
+  assert.equal(sim.stepMs(1), STEP_OK);
+  assert.equal(sim.readMainRam(0x00ff_2200), 0x6b);
+  assert.equal(sim.readMainRam(0x00ff_2201), 0x00);
+
+  // Snapshot preserves adc_rem across clear + restore.
+  const snap = sim.snapshot();
+  sim.setRemAdc(0);
+  assert.equal(sim.remAdc(), 0);
+  assert.equal(sim.stepMs(1), STEP_OK);
+  assert.equal(sim.readMainRam(0x00ff_2200), 0x00);
+
+  sim.restore(snap);
+  assert.equal(sim.remAdc(), 0x6b);
+  assert.equal(sim.stepMs(1), STEP_OK);
+  assert.equal(sim.readMainRam(0x00ff_2200), 0x6b);
+  assert.equal(sim.readMainRam(0x00ff_2201), 0x00);
 });
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
