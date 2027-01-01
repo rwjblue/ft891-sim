@@ -498,7 +498,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "ft891-sim-cli"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "crossterm",
@@ -510,11 +510,11 @@ dependencies = [
 
 [[package]]
 name = "ft891-sim-core"
-version = "0.4.1"
+version = "0.5.0"
 
 [[package]]
 name = "ft891-sim-ffi"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ft891-sim-core",
  "ft891-sim-session",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "ft891-sim-jit"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "ft891-sim-napi"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ft891-sim-session",
  "napi",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "ft891-sim-session"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ft891-sim-core",
  "ft891-sim-jit",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "ft891-sim-tui"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "crossterm",
  "ft891-sim-core",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "ft891-sim-wasm"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ft891-sim-core",
 ]

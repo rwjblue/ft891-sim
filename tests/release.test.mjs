@@ -138,7 +138,7 @@ test("prepare-release promotes Unreleased and bumps Cargo.toml + npm pins in a d
     prepareRelease({
       root: work,
       version: "9.8.7",
-      date: "2026-12-31",
+      date: "2099-12-31",
       skipCargoLock: true,
     });
 
@@ -146,7 +146,7 @@ test("prepare-release promotes Unreleased and bumps Cargo.toml + npm pins in a d
     const checked = parseAndValidateChangelog(nextCl);
     assert.equal(checked.ok, true, checked.errors.join("\n"));
     assert.equal(checked.releases[0].version, "9.8.7");
-    assert.equal(checked.releases[0].date, "2026-12-31");
+    assert.equal(checked.releases[0].date, "2099-12-31");
     assert.ok(checked.releases.some((r) => r.version === "0.1.0"), "preserves prior release history");
 
     const extracted = extractReleaseNotes(nextCl, "9.8.7");
@@ -169,7 +169,7 @@ test("prepare-release promotes Unreleased and bumps Cargo.toml + npm pins in a d
     }
 
     // Pure helpers sanity
-    assert.throws(() => promoteChangelog(nextCl, "9.8.7", "2026-12-31"), /already exists/);
+    assert.throws(() => promoteChangelog(nextCl, "9.8.7", "2099-12-31"), /already exists/);
     assert.match(bumpCargoToml(nextCargo, "1.2.3"), /version = "1\.2\.3"/);
     assert.equal(JSON.parse(bumpNpmPackageJson(JSON.stringify(nextPkg), "1.2.3")).version, "1.2.3");
   } finally {
