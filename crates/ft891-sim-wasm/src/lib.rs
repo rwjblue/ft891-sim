@@ -590,6 +590,25 @@ pub extern "C" fn wasm_set_af_pot(slot: u32, val: u32) {
     }
 }
 
+/// Sets `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0..=255`, `0` = idle).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_set_rem_adc(slot: u32, val: u32) {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    if let Some(b) = rt.slot_board_mut(slot) {
+        b.set_rem_adc((val & 0xff) as u8);
+    }
+}
+
+/// Returns the current `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0..=255`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_rem_adc(slot: u32) -> u32 {
+    // SAFETY: single-threaded WASM runtime.
+    let rt = unsafe { runtime_mut() };
+    rt.slot_board_mut(slot)
+        .map_or(0, |b| u32::from(b.rem_adc()))
+}
+
 /// Sets microphone and rear-data PTT inputs.
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_set_ptt(slot: u32, mic_ptt: i32, data_ptt: i32) {
@@ -1395,6 +1414,10 @@ mod tests {
 
         wasm_init(0);
         wasm_init(1);
+        assert_eq!(wasm_rem_adc(0), 0);
+        assert_eq!(wasm_rem_adc(99), 0);
+        wasm_set_rem_adc(0, 0x5c);
+        assert_eq!(wasm_rem_adc(0), 0x5c);
         assert_eq!(wasm_load_dsp_bin(1, 16, 0x1180_0400), 1);
         let cpu_before = wasm_cpu_ptr();
         let l2_before = wasm_dsp_l2_ptr();
@@ -1424,7 +1447,12 @@ mod tests {
         unsafe {
             core::ptr::copy_nonoverlapping(snap0.as_ptr(), buf_ptr, snap0.len());
         }
+        wasm_set_rem_adc(0, 0);
+        assert_eq!(wasm_rem_adc(0), 0);
         assert_eq!(wasm_snapshot_import(0, snap0.len() as u32), 1);
+        assert_eq!(wasm_rem_adc(0), 0x5c);
+        wasm_set_rem_adc(0, 0);
+        assert_eq!(wasm_rem_adc(0), 0);
         wasm_detach_dsp(1);
     }
 }

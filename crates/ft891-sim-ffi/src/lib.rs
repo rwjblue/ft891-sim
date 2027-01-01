@@ -299,6 +299,26 @@ pub extern "C" fn ft891_sim_set_af_pot(sim: *mut Ft891Sim, val: u8) {
     sim.session.set_af_pot(val);
 }
 
+/// Set `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0` = idle).
+#[unsafe(no_mangle)]
+pub extern "C" fn ft891_sim_set_rem_adc(sim: *mut Ft891Sim, val: u8) {
+    // SAFETY: Caller provides a valid mutable handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_mut() }) else {
+        return;
+    };
+    sim.session.set_rem_adc(val);
+}
+
+/// Return the current `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample.
+#[unsafe(no_mangle)]
+pub extern "C" fn ft891_sim_rem_adc(sim: *const Ft891Sim) -> u8 {
+    // SAFETY: Caller provides a valid const handle (or null, checked below).
+    let Some(sim) = (unsafe { sim.as_ref() }) else {
+        return 0;
+    };
+    sim.session.rem_adc()
+}
+
 /// Set microphone and rear-data PTT inputs.
 #[unsafe(no_mangle)]
 pub extern "C" fn ft891_sim_set_ptt(sim: *mut Ft891Sim, mic_ptt: c_int, data_ptt: c_int) {

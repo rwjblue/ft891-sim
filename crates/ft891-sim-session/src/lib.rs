@@ -642,6 +642,17 @@ impl SimSession {
         self.board.set_af_pot(val);
     }
 
+    /// Set `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample (`0` = idle).
+    pub fn set_rem_adc(&mut self, val: u8) {
+        self.board.set_rem_adc(val);
+    }
+
+    /// Return the current `MAIN AN5` (`REM` / FH-2 remote keypad ladder) ADC sample.
+    #[must_use]
+    pub const fn rem_adc(&self) -> u8 {
+        self.board.rem_adc()
+    }
+
     /// Set microphone and rear-data PTT inputs.
     pub fn set_ptt(&mut self, mic_ptt: bool, data_ptt: bool) {
         self.board.set_ptt(mic_ptt, data_ptt);

@@ -41,7 +41,7 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"F891SNAP";
 ///
 /// Bump whenever serialized fields or semantics change so stale cached snapshots
 /// are rejected cleanly.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 
 /// Upper bound (in bytes) for a single-slot Tri-MCU snapshot blob.
 pub const SNAPSHOT_MAX_BYTES: usize = 512 * 1024;
@@ -2290,6 +2290,7 @@ fn write_board_payload(w: &mut Writer<'_>, board: &Board) -> Result<(), Snapshot
     w.put_u8(board.adc_fm_smeter)?;
     w.put_u8(board.adc_id_current)?;
     w.put_u8(board.adc_vdd)?;
+    w.put_u8(board.adc_rem)?;
     w.put_u8(board.panel_adc_an0)?;
     w.put_bool(board.rf_scope_enabled)?;
     if let Some(spec) = &board.rf_scope_override {
@@ -2372,6 +2373,7 @@ fn read_board_payload(
     let adc_fm_smeter = r.read_u8()?;
     let adc_id_current = r.read_u8()?;
     let adc_vdd = r.read_u8()?;
+    let adc_rem = r.read_u8()?;
     let panel_adc_an0 = r.read_u8()?;
     let rf_scope_enabled = r.read_bool()?;
     let rf_scope_override = if r.read_bool()? {
@@ -2425,6 +2427,7 @@ fn read_board_payload(
         b.adc_fm_smeter = adc_fm_smeter;
         b.adc_id_current = adc_id_current;
         b.adc_vdd = adc_vdd;
+        b.adc_rem = adc_rem;
         b.panel_adc_an0 = panel_adc_an0;
         b.rf_scope_enabled = rf_scope_enabled;
         b.rf_scope_override = rf_scope_override;
@@ -2597,6 +2600,7 @@ mod tests {
         orig.load_panel_flash(&panel_rom[..]);
         orig.reset();
         orig.fram.data_mut()[0x123] = 0xab;
+        orig.set_rem_adc(0x6d);
         orig.step_ms(5).expect("orig step 5ms");
 
         let snap = orig.export_snapshot().expect("export dual-mcu snapshot");
@@ -2622,6 +2626,7 @@ mod tests {
         assert_eq!(restored.main_cpu.insns, orig.main_cpu.insns);
         assert_eq!(restored.panel_cpu.insns, orig.panel_cpu.insns);
         assert_eq!(restored.fram.data()[0x123], 0xab);
+        assert_eq!(restored.rem_adc(), 0x6d);
         assert_eq!(restored.lcd_write_count, orig.lcd_write_count);
 
         // Corrupt payload must fail CRC without mutating board state

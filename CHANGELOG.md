@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `MAIN AN5` (`REM` / FH-2 keypad ladder, `io_addrf` `ch[5]`) ADC input support (`Board::adc_rem`, `Board::set_rem_adc`/`rem_adc`, `SimSession::set_rem_adc`/`rem_adc`, `RadioSim.setRemAdc`/`remAdc`, `ft891_sim_set_rem_adc`/`ft891_sim_rem_adc`, and `wasm_set_rem_adc`/`wasm_rem_adc`) wired into both `MainBus` and `MainSlowBus` with default idle `0`; bumped `F891SNAP` schema to v4 and session snapshots to `FT891SN4` ([#43](https://github.com/rwjblue/ft891-sim/pull/43)).
+
 ## [0.4.1] - 2026-12-27
 
 ### Added

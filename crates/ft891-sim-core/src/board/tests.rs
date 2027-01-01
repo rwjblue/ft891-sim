@@ -1506,3 +1506,103 @@ fn cat_sci4_baud_accurate_pacing_and_snapshot_roundtrip() {
     let got = b2.cat_read(&mut out);
     assert_eq!(&out[..got], b"!");
 }
+
+#[test]
+fn rem_adc_an5_io_addrf_fast_slow_and_reset() {
+    let mut b = new_test_board();
+    // Default idle state: no FH-2 / REM button pressed.
+    assert_eq!(b.rem_adc(), 0);
+    assert_eq!(b.adc_rem, 0);
+
+    // 1) Direct MainBus conversion: ch[5] (io_addrf = 0x00ff_ff9a..=0x00ff_ff9b) starts at 0.
+    b.main_bus_write8(0x00ff_ffa0, 0x25); // ADCSR: ADST=1, CH=5 (AN5)
+    assert_eq!(b.main_bus_read8(0x00ff_ff9a), 0x00);
+    assert_eq!(b.main_bus_read8(0x00ff_ff9b), 0x00);
+    assert_eq!(b.main_bus_read16(0x00ff_ff9a), 0x0000);
+    assert_eq!(b.main_bus_read8(0x00ff_ffa0), 0x85); // ADF=1, ADST cleared
+
+    // Setting REM ADC reflects in io_addrf high byte (low byte stays 0) like ch[0..4].
+    b.set_rem_adc(0x6b);
+    assert_eq!(b.rem_adc(), 0x6b);
+    b.main_bus_write8(0x00ff_ffa0, 0x25);
+    assert_eq!(b.main_bus_read8(0x00ff_ff9a), 0x6b);
+    assert_eq!(b.main_bus_read8(0x00ff_ff9b), 0x00);
+    assert_eq!(b.main_bus_read16(0x00ff_ff9a), 0x6b00);
+    assert_eq!(b.clone().rem_adc(), 0x6b);
+
+    // ADC module-stop gating (MSTPCRA_LO bit 3) still gates AN5 reads and triggers.
+    b.main_bus_write8(0x00ff_fdc9, 0x08);
+    b.set_rem_adc(0x91);
+    b.main_bus_write8(0x00ff_ffa0, 0x25);
+    assert_eq!(b.main_bus_read8(0x00ff_ff9a), 0x00);
+    b.main_bus_write8(0x00ff_fdc9, 0x00);
+    assert_eq!(b.main_bus_read8(0x00ff_ff9a), 0x6b); // previous latched sample preserved
+    b.main_bus_write8(0x00ff_ffa0, 0x25);
+    assert_eq!(b.main_bus_read8(0x00ff_ff9a), 0x91);
+
+    // Clearing via set_rem_adc(0) clears io_addrf on the next conversion.
+    b.set_rem_adc(0);
+    assert_eq!(b.rem_adc(), 0);
+    b.main_bus_write8(0x00ff_ffa0, 0x25);
+    assert_eq!(b.main_bus_read16(0x00ff_ff9a), 0x0000);
+
+    // 2) Firmware-driven conversion on MAIN exercising both MainSlowBus (step_ms, fast & slow)
+    //    and MainBus (step_main_insn).
+    let mut main_rom = vec![0xffu8; 0x0600];
+    let mut panel_rom = vec![0xffu8; 0x0600];
+    put_be32(&mut main_rom, 0, 0x0000_0400);
+    put_be32(&mut panel_rom, 0, 0x0000_0400);
+    // PANEL: bra -2
+    panel_rom[0x0400..0x0402].copy_from_slice(&[0x40, 0xfe]);
+    // MAIN loop @ 0x0400: trigger ADCSR=0x25, copy io_addrf hi (0xffff9a) -> 0xff2200
+    // and io_addrf lo (0xffff9b) -> 0xff2201, then loop back to 0x0400.
+    let mcode: &[u8] = &[
+        0x01, 0x7d, 0x48, 0x25, 0x00, 0xff, 0xff, 0xa0, // mov.b #0x25, @0xffffa0:32
+        0x6a, 0x28, 0x00, 0xff, 0xff, 0x9a, // mov.b @0xffff9a:32, r0l
+        0x6a, 0xa8, 0x00, 0xff, 0x22, 0x00, // mov.b r0l, @0xff2200:32
+        0x6a, 0x28, 0x00, 0xff, 0xff, 0x9b, // mov.b @0xffff9b:32, r0l
+        0x6a, 0xa8, 0x00, 0xff, 0x22, 0x01, // mov.b r0l, @0xff2201:32
+        0x5a, 0x00, 0x04, 0x00, // jmp @0x000400
+    ];
+    main_rom[0x0400..0x0400 + mcode.len()].copy_from_slice(mcode);
+
+    b.load_main_flash(&main_rom);
+    b.load_panel_flash(&panel_rom);
+
+    // 2a) MainSlowBus with fast_bus_enabled = true
+    b.fast_bus_enabled = true;
+    b.set_rem_adc(0x47);
+    b.reset();
+    // Board::reset() clears IO registers while preserving host ADC inputs (like adc_vdd).
+    assert_eq!(b.rem_adc(), 0x47);
+    assert_eq!(b.main_io_shadow(0x00ff_ff9a), 0x00);
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.read_main_ram(0x00ff_2200), 0x47);
+    assert_eq!(b.read_main_ram(0x00ff_2201), 0x00);
+
+    // Release back to idle
+    b.set_rem_adc(0x00);
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.read_main_ram(0x00ff_2200), 0x00);
+    assert_eq!(b.read_main_ram(0x00ff_2201), 0x00);
+
+    // 2b) MainSlowBus with fast_bus_enabled = false
+    b.fast_bus_enabled = false;
+    b.set_rem_adc(0xc4);
+    assert!(b.step_ms(1).is_ok());
+    assert_eq!(b.read_main_ram(0x00ff_2200), 0xc4);
+    assert_eq!(b.read_main_ram(0x00ff_2201), 0x00);
+
+    // 2c) MainBus via step_main_insn
+    b.set_rem_adc(0x2e);
+    b.reset();
+    for _ in 0..8 {
+        assert_eq!(b.step_main_insn(), H8sxStatus::Ok);
+    }
+    assert_eq!(b.read_main_ram(0x00ff_2200), 0x2e);
+    assert_eq!(b.read_main_ram(0x00ff_2201), 0x00);
+
+    // 3) Full board re-initialization resets adc_rem back to idle 0.
+    b.init_in_place();
+    assert_eq!(b.rem_adc(), 0);
+}

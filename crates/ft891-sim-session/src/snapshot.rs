@@ -15,7 +15,7 @@ use ft891_sim_core::dsp_mock::{
 use ft891_sim_core::fram::{FRAM_SIZE, Fram, FramRawState, FramState};
 use ft891_sim_core::h8sx::{H8sxCpu, H8sxStatus};
 
-const MAGIC: [u8; 8] = *b"FT891SN3";
+const MAGIC: [u8; 8] = *b"FT891SN4";
 
 /// Error returned when decoding a malformed or incompatible board snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +126,7 @@ const SCI_SIZE: usize = 4
     + 8
     + 8; // 1081
 const BOARD_TAIL_SIZE: usize =
-    CAT_FIFO_SIZE + 2 + 2 + 2 + 4 + 6 + (3 * 2) + 7 + 1 + 8 + 4 + 4 + 4 + 4 + 3; // 569
+    CAT_FIFO_SIZE + 2 + 2 + 2 + 4 + 6 + (3 * 2) + 8 + 1 + 8 + 4 + 4 + 4 + 4 + 3; // 570
 
 /// Exact serialized byte length returned by `ft891_sim_state_size`.
 pub const STATE_SIZE: usize = MAIN_RAM_OFFSET
@@ -1037,6 +1037,7 @@ pub fn encode_board(board: &Board, out: &mut [u8]) -> usize {
     w.write_u8(board.adc_fm_smeter);
     w.write_u8(board.adc_id_current);
     w.write_u8(board.adc_vdd);
+    w.write_u8(board.adc_rem);
     w.write_u8(board.panel_adc_an0);
     w.write_bool(board.rf_scope_enabled);
 
@@ -1125,6 +1126,7 @@ fn decode_board_inner(board: &mut Board, buf: &[u8]) -> Result<(), ()> {
     next.adc_fm_smeter = r.read_u8()?;
     next.adc_id_current = r.read_u8()?;
     next.adc_vdd = r.read_u8()?;
+    next.adc_rem = r.read_u8()?;
     next.panel_adc_an0 = r.read_u8()?;
     next.rf_scope_enabled = r.read_bool()?;
 
